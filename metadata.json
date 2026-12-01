@@ -1,0 +1,6 @@
+{
+  "name": "LunaSynq",
+  "description": "Role-based hospitality operations Android client for LunaSynq with Waiter POS, Housekeeping, and Boss Reporting.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

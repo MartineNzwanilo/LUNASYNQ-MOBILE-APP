@@ -1,0 +1,122 @@
+package com.example.data.preferences
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.example.model.DraftOrder
+import com.example.model.DraftOrderLine
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import org.json.JSONArray
+import org.json.JSONObject
+
+private val Context.stayOsDataStore: DataStore<Preferences> by preferencesDataStore(name = "stayos_prefs")
+
+data class StayOsLocalPrefs(
+    val serverBaseUrl: String = "",
+    val lastUsername: String = "",
+    val preservedDraftOrder: DraftOrder? = null
+)
+
+class UserPreferencesRepository(private val context: Context) {
+    private object Keys {
+        val SERVER_BASE_URL = stringPreferencesKey("server_base_url")
+        val LAST_USERNAME = stringPreferencesKey("last_username")
+        val PRESERVED_DRAFT_ORDER = stringPreferencesKey("preserved_draft_order")
+    }
+
+    val preferences: Flow<StayOsLocalPrefs> = context.stayOsDataStore.data.map { prefs ->
+        StayOsLocalPrefs(
+            serverBaseUrl = prefs[Keys.SERVER_BASE_URL].orEmpty(),
+            lastUsername = prefs[Keys.LAST_USERNAME].orEmpty(),
+            preservedDraftOrder = prefs[Keys.PRESERVED_DRAFT_ORDER]?.let(::deserializeDraftOrder)
+        )
+    }
+
+    suspend fun saveServerBaseUrl(url: String) {
+        context.stayOsDataStore.edit { it[Keys.SERVER_BASE_URL] = url.trim().trimEnd('/') }
+    }
+
+    suspend fun saveLastUsername(username: String) {
+        context.stayOsDataStore.edit { it[Keys.LAST_USERNAME] = username.trim() }
+    }
+
+    suspend fun savePreservedDraftOrder(draft: DraftOrder?) {
+        context.stayOsDataStore.edit { prefs ->
+            if (draft == null || draft.lines.isEmpty()) {
+                prefs.remove(Keys.PRESERVED_DRAFT_ORDER)
+            } else {
+                prefs[Keys.PRESERVED_DRAFT_ORDER] = serializeDraftOrder(draft)
+            }
+        }
+    }
+
+    private fun serializeDraftOrder(draft: DraftOrder): String {
+        val linesArr = JSONArray()
+        for (line in draft.lines) {
+            linesArr.put(
+                JSONObject().apply {
+                    put("productId", line.productId)
+                    put("productName", line.productName)
+                    put("quantity", line.quantity)
+                    put("modifierIds", JSONArray(line.modifierIds))
+                    put("modifierNames", JSONArray(line.modifierNames))
+                    put("note", line.note)
+                    if (line.catalogUnitPriceTzs != null) put("catalogUnitPriceTzs", line.catalogUnitPriceTzs)
+                }
+            )
+        }
+        return JSONObject().apply {
+            put("clientRequestId", draft.clientRequestId)
+            put("outletId", draft.outletId)
+            put("tableId", draft.tableId ?: "")
+            put("tableName", draft.tableName ?: "")
+            put("guestNote", draft.guestNote)
+            put("lines", linesArr)
+        }.toString()
+    }
+
+    private fun deserializeDraftOrder(raw: String): DraftOrder? {
+        return try {
+            val obj = JSONObject(raw)
+            val arr = obj.optJSONArray("lines") ?: JSONArray()
+            val lines = buildList {
+                for (i in 0 until arr.length()) {
+                    val l = arr.getJSONObject(i)
+                    val modIds = mutableListOf<String>()
+                    val modNames = mutableListOf<String>()
+                    l.optJSONArray("modifierIds")?.let { m ->
+                        for (j in 0 until m.length()) modIds.add(m.getString(j))
+                    }
+                    l.optJSONArray("modifierNames")?.let { m ->
+                        for (j in 0 until m.length()) modNames.add(m.getString(j))
+                    }
+                    add(
+                        DraftOrderLine(
+                            productId = l.getString("productId"),
+                            productName = l.getString("productName"),
+                            quantity = l.getInt("quantity"),
+                            modifierIds = modIds,
+                            modifierNames = modNames,
+                            note = l.optString("note", ""),
+                            catalogUnitPriceTzs = if (l.has("catalogUnitPriceTzs")) l.optDouble("catalogUnitPriceTzs") else null
+                        )
+                    )
+                }
+            }
+            DraftOrder(
+                clientRequestId = obj.getString("clientRequestId"),
+                outletId = obj.optString("outletId", ""),
+                tableId = obj.optString("tableId", "").ifBlank { null },
+                tableName = obj.optString("tableName", "").ifBlank { null },
+                guestNote = obj.optString("guestNote", ""),
+                lines = lines
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+}
