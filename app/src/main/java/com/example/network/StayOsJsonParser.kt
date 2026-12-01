@@ -56,7 +56,12 @@ object StayOsJsonParser {
         collectStrings(userObj.opt("allowedModules"), perms)
 
         val distinctPerms = perms.distinct()
-        val access = deriveExplicitAccess(distinctPerms, root, userObj)
+        val access = deriveExplicitAccess(
+            distinctPerms,
+            root,
+            userObj,
+            hasServerFullAccess = root.optBoolean("fullAccess", userObj.optBoolean("fullAccess", false))
+        )
 
         val propertyName = propertyObj?.firstNonBlank("name", "title", "propertyName")
             ?: root.firstNonBlank("propertyName", "hotelName")
@@ -102,13 +107,25 @@ object StayOsJsonParser {
     private fun deriveExplicitAccess(
         perms: List<String>,
         root: JSONObject,
-        userObj: JSONObject
+        userObj: JSONObject,
+        hasServerFullAccess: Boolean
     ): ExplicitAccess {
         val tokens = perms.map { it.trim().lowercase() }.filter { it.isNotEmpty() }
         val modules = mutableSetOf<StayOsModule>()
         var hkDispatch = false
         var hkRooms = false
         var adminSetup = false
+
+        // Login and PIN-login return this server-calculated authorization flag.
+        // Do not infer access from the role label: consume the trusted API result.
+        if (hasServerFullAccess) {
+            return ExplicitAccess(
+                modules = StayOsModule.entries.toSet(),
+                hkDispatch = true,
+                hkRooms = true,
+                adminSetup = true
+            )
+        }
 
         // 1. Explicit module booleans returned by server
         val moduleObjs = listOfNotNull(
