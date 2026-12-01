@@ -73,6 +73,7 @@ data class PosProduct(
 data class PosTable(
     val id: String,
     val name: String,
+    val tableNo: String? = null,
     val area: String? = null,
     val status: String = "AVAILABLE",
     val seats: Int? = null,
@@ -82,6 +83,7 @@ data class PosTable(
 data class DraftOrderLine(
     val productId: String,
     val productName: String,
+    val itemCode: String = productId,
     val quantity: Int,
     val modifierIds: List<String> = emptyList(),
     val modifierNames: List<String> = emptyList(),
@@ -92,8 +94,10 @@ data class DraftOrderLine(
 data class DraftOrder(
     val clientRequestId: String,
     val outletId: String,
+    val serviceMode: String = "WALK_IN",
     val tableId: String? = null,
     val tableName: String? = null,
+    val tableNo: String? = null,
     val guestNote: String = "",
     val lines: List<DraftOrderLine> = emptyList()
 )

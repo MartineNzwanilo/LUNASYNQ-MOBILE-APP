@@ -327,7 +327,8 @@ object StayOsJsonParser {
                 add(
                     PosTable(
                         id = id,
-                        name = obj.firstNonBlank("name", "tableNumber", "label") ?: "Table $id",
+                        name = obj.firstNonBlank("name", "tableNo", "tableNumber", "label") ?: "Table $id",
+                        tableNo = obj.firstNonBlank("tableNo", "tableNumber", "number"),
                         area = obj.firstNonBlank("area", "section", "outletName"),
                         status = (obj.firstNonBlank("status", "state") ?: "AVAILABLE").uppercase(),
                         seats = obj.optInt("seats", obj.optInt("capacity", 0)).takeIf { it > 0 },

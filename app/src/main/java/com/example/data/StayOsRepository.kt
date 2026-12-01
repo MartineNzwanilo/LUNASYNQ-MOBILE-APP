@@ -110,21 +110,35 @@ class StayOsRepository(
         mapRaw(baseUrl, "/api/pos/order", "GET") { StayOsJsonParser.parseOrders(it) }
 
     suspend fun createOrder(baseUrl: String, draft: DraftOrder, actorId: String): ApiResult<PosOrder?> {
+        val linesMissingPrice = draft.lines.any { it.catalogUnitPriceTzs == null }
+        if (linesMissingPrice) {
+            return ApiResult.Failure(0, "A menu item is missing its server price. Refresh the menu before sending this order.")
+        }
         val linesArr = JSONArray()
         for (line in draft.lines) {
             linesArr.put(
                 JSONObject().apply {
-                    put("productId", line.productId)
-                    put("quantity", line.quantity)
-                    if (line.modifierIds.isNotEmpty()) put("modifierIds", JSONArray(line.modifierIds))
-                    if (line.note.isNotBlank()) put("note", line.note)
+                    put("itemId", line.productId)
+                    put("itemCode", line.itemCode.ifBlank { line.productId })
+                    put("itemName", line.productName)
+                    put("qty", line.quantity)
+                    put("price", line.catalogUnitPriceTzs)
+                    if (line.modifierIds.isNotEmpty() || line.note.isNotBlank()) {
+                        put("modifierJson", JSONObject().apply {
+                            put("modifierIds", JSONArray(line.modifierIds))
+                            put("modifierNames", JSONArray(line.modifierNames))
+                            if (line.note.isNotBlank()) put("note", line.note)
+                        }.toString())
+                    }
                 }
             )
         }
         val body = JSONObject().apply {
             put("outletId", draft.outletId)
             put("revenueCenterId", draft.outletId)
-            if (!draft.tableId.isNullOrBlank()) put("tableId", draft.tableId)
+            put("serviceMode", if (draft.tableNo.isNullOrBlank()) "WALK_IN" else "TABLE_SERVICE")
+            if (!draft.tableNo.isNullOrBlank()) put("tableNo", draft.tableNo)
+            put("pax", 1)
             if (draft.guestNote.isNotBlank()) put("note", draft.guestNote)
             if (actorId.isNotBlank()) put("actorId", actorId)
             put("clientRequestId", draft.clientRequestId)

@@ -75,6 +75,7 @@ class UserPreferencesRepository(private val context: Context) {
             linesArr.put(
                 JSONObject().apply {
                     put("productId", line.productId)
+                    put("itemCode", line.itemCode)
                     put("productName", line.productName)
                     put("quantity", line.quantity)
                     put("modifierIds", JSONArray(line.modifierIds))
@@ -87,8 +88,10 @@ class UserPreferencesRepository(private val context: Context) {
         return JSONObject().apply {
             put("clientRequestId", draft.clientRequestId)
             put("outletId", draft.outletId)
+            put("serviceMode", draft.serviceMode)
             put("tableId", draft.tableId ?: "")
             put("tableName", draft.tableName ?: "")
+            put("tableNo", draft.tableNo ?: "")
             put("guestNote", draft.guestNote)
             put("lines", linesArr)
         }.toString()
@@ -112,6 +115,7 @@ class UserPreferencesRepository(private val context: Context) {
                     add(
                         DraftOrderLine(
                             productId = l.getString("productId"),
+                            itemCode = l.optString("itemCode", l.optString("productId", "")),
                             productName = l.getString("productName"),
                             quantity = l.getInt("quantity"),
                             modifierIds = modIds,
@@ -125,8 +129,13 @@ class UserPreferencesRepository(private val context: Context) {
             DraftOrder(
                 clientRequestId = obj.getString("clientRequestId"),
                 outletId = obj.optString("outletId", ""),
+                serviceMode = obj.optString(
+                    "serviceMode",
+                    if (obj.optString("tableId").isNotBlank() || obj.optString("tableName").isNotBlank()) "TABLE_SERVICE" else "WALK_IN"
+                ),
                 tableId = obj.optString("tableId", "").ifBlank { null },
                 tableName = obj.optString("tableName", "").ifBlank { null },
+                tableNo = obj.optString("tableNo", obj.optString("tableName", "")).ifBlank { null },
                 guestNote = obj.optString("guestNote", ""),
                 lines = lines
             )

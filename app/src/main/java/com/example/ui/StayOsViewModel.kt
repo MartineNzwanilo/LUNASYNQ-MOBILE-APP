@@ -362,7 +362,12 @@ class StayOsViewModel(application: Application) : AndroidViewModel(application) 
 
     fun selectDraftTable(table: PosTable?) {
         _posState.update {
-            val updatedDraft = it.draftOrder.copy(tableId = table?.id, tableName = table?.name)
+            val updatedDraft = it.draftOrder.copy(
+                serviceMode = if (table == null) "WALK_IN" else "TABLE_SERVICE",
+                tableId = table?.id,
+                tableName = table?.name,
+                tableNo = table?.tableNo ?: table?.name
+            )
             saveDraftAsync(updatedDraft)
             it.copy(draftOrder = updatedDraft)
         }
@@ -381,6 +386,7 @@ class StayOsViewModel(application: Application) : AndroidViewModel(application) 
                 currentLines.add(
                     DraftOrderLine(
                         productId = product.id,
+                        itemCode = product.sku?.takeIf { it.isNotBlank() } ?: product.id,
                         productName = product.name,
                         quantity = 1,
                         modifierIds = modifierIds,
