@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.BuildConfig
 import com.example.model.DraftOrder
 import com.example.model.DraftOrderLine
 import kotlinx.coroutines.flow.Flow
@@ -13,10 +14,11 @@ import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 import org.json.JSONObject
 
-private val Context.stayOsDataStore: DataStore<Preferences> by preferencesDataStore(name = "stayos_prefs")
+private val Context.stayOsDataStore: DataStore<Preferences> by preferencesDataStore(name = "lunasynq_prefs")
 
 data class StayOsLocalPrefs(
-    val serverBaseUrl: String = "",
+    val serverBaseUrl: String = BuildConfig.DEFAULT_SERVER_URL,
+    val isCustomServerUrl: Boolean = false,
     val lastUsername: String = "",
     val preservedDraftOrder: DraftOrder? = null
 )
@@ -29,15 +31,28 @@ class UserPreferencesRepository(private val context: Context) {
     }
 
     val preferences: Flow<StayOsLocalPrefs> = context.stayOsDataStore.data.map { prefs ->
+        val storedUrl = prefs[Keys.SERVER_BASE_URL].orEmpty().trim().trimEnd('/')
         StayOsLocalPrefs(
-            serverBaseUrl = prefs[Keys.SERVER_BASE_URL].orEmpty(),
+            serverBaseUrl = storedUrl.ifBlank { BuildConfig.DEFAULT_SERVER_URL },
+            isCustomServerUrl = storedUrl.isNotBlank() && storedUrl != BuildConfig.DEFAULT_SERVER_URL,
             lastUsername = prefs[Keys.LAST_USERNAME].orEmpty(),
             preservedDraftOrder = prefs[Keys.PRESERVED_DRAFT_ORDER]?.let(::deserializeDraftOrder)
         )
     }
 
     suspend fun saveServerBaseUrl(url: String) {
-        context.stayOsDataStore.edit { it[Keys.SERVER_BASE_URL] = url.trim().trimEnd('/') }
+        val clean = url.trim().trimEnd('/')
+        context.stayOsDataStore.edit {
+            if (clean.isBlank() || clean == BuildConfig.DEFAULT_SERVER_URL) {
+                it.remove(Keys.SERVER_BASE_URL)
+            } else {
+                it[Keys.SERVER_BASE_URL] = clean
+            }
+        }
+    }
+
+    suspend fun resetServerBaseUrl() {
+        context.stayOsDataStore.edit { it.remove(Keys.SERVER_BASE_URL) }
     }
 
     suspend fun saveLastUsername(username: String) {

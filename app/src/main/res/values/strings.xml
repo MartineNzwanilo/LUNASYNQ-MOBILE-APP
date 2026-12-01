@@ -3,14 +3,15 @@
 
     <string name="nav_pos">Waiter POS</string>
     <string name="nav_housekeeping">Housekeeping</string>
-    <string name="nav_reports">Boss Reports</string>
-    <string name="nav_session">Session</string>
+    <string name="nav_reports">Reports</string>
 
-    <string name="login_title">LunaSynq Operations</string>
-    <string name="login_subtitle">Connect to your LunaSynq property server using your staff credentials or 6-digit PIN.</string>
+    <string name="login_title">LunaSynq Staff Sign-In</string>
+    <string name="login_subtitle">Sign in with your staff username or 6-digit PIN.</string>
+    <string name="admin_setup">Admin Setup</string>
     <string name="server_url_label">LunaSynq Server Base URL</string>
     <string name="server_url_hint">https://your-property.lunasynq.com</string>
     <string name="test_connection">Test Connection</string>
+    <string name="reset_default_server">Reset to Provisioned URL</string>
     <string name="tab_password_login">Password</string>
     <string name="tab_pin_login">6-Digit PIN</string>
     <string name="username_label">Username</string>
@@ -23,19 +24,19 @@
     <string name="warning_http">Production requires HTTPS. Use HTTP only when testing against a local development server.</string>
     <string name="training_mode_banner">TRAINING MODE • Isolated from live data &amp; cloud sync</string>
     <string name="offline_banner_prefix">Connection issue: </string>
-    <string name="draft_preserved_hint">Entered draft work is preserved locally.</string>
+    <string name="draft_preserved_hint">Unsent draft items remain saved on this device (not full offline transaction sync).</string>
 
     <string name="pos_server_totals_note">Totals, taxes, and stock are calculated by the LunaSynq server.</string>
-    <string name="pos_submit_order">Send Order to Server</string>
+    <string name="pos_submit_order">Send Order</string>
     <string name="pos_kot_send">Send KOT</string>
     <string name="pos_kot_hold">Hold KOT</string>
     <string name="pos_create_bill">Generate Bill</string>
-    <string name="pos_record_payment">Record Payment</string>
+    <string name="pos_record_payment">Collect Payment</string>
 
-    <string name="hk_my_queue">My Queue</string>
+    <string name="hk_my_tasks">My Tasks</string>
     <string name="hk_dispatch">Dispatch</string>
-    <string name="hk_dashboard">Dashboard</string>
-    <string name="hk_room_actions">Room Actions</string>
+    <string name="hk_dashboard">Summary</string>
+    <string name="hk_room_controls">Room Controls</string>
 
     <string name="boss_hotel_perf">Performance</string>
     <string name="boss_front_office">Front Office</string>
@@ -44,6 +45,6 @@
     <string name="refresh">Refresh</string>
     <string name="retry">Retry</string>
     <string name="cancel">Cancel</string>
-    <string name="confirm">Confirm</string>
-    <string name="inspect_contract">API Inspector</string>
+    <string name="save">Save</string>
+    <string name="close">Close</string>
 </resources>

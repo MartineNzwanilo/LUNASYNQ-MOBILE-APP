@@ -3,9 +3,9 @@ package com.example.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.StayOsApp
 import com.example.data.preferences.StayOsLocalPrefs
-import com.example.model.ApiCallTrace
 import com.example.model.DraftOrder
 import com.example.model.DraftOrderLine
 import com.example.model.HousekeepingRoom
@@ -25,6 +25,7 @@ import com.example.model.ReportSection
 import com.example.model.ServerSession
 import com.example.model.StayOsModule
 import com.example.network.ApiResult
+import com.example.util.TanzaniaFormatters
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -35,6 +36,13 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.UUID
+
+enum class ReportDatePreset(val label: String) {
+    BUSINESS_DAY("Business Date"),
+    LAST_7_DAYS("Last 7 Days"),
+    MONTH_TO_DATE("Month to Date"),
+    CUSTOM("Custom Range")
+}
 
 data class WaiterPosUiState(
     val isLoading: Boolean = false,
@@ -72,6 +80,9 @@ data class HousekeepingUiState(
 
 data class BossReportsUiState(
     val isLoading: Boolean = false,
+    val datePreset: ReportDatePreset = ReportDatePreset.BUSINESS_DAY,
+    val fromDate: String = "",
+    val toDate: String = "",
     val hotelPerformance: ReportSection? = null,
     val frontOffice: ReportSection? = null,
     val posSales: ReportSection? = null,
@@ -79,7 +90,8 @@ data class BossReportsUiState(
 )
 
 data class StayOsMainUiState(
-    val serverBaseUrl: String = "",
+    val serverBaseUrl: String = BuildConfig.DEFAULT_SERVER_URL,
+    val isCustomServerUrl: Boolean = false,
     val isTestingConnection: Boolean = false,
     val connectionTestMessage: String? = null,
     val connectionTestSuccess: Boolean? = null,
@@ -101,8 +113,6 @@ class StayOsViewModel(application: Application) : AndroidViewModel(application) 
         initialValue = StayOsLocalPrefs()
     )
 
-    val apiTraces: StateFlow<List<ApiCallTrace>> = repo.traces
-
     private val _mainState = MutableStateFlow(StayOsMainUiState())
     val mainState: StateFlow<StayOsMainUiState> = _mainState.asStateFlow()
 
@@ -118,21 +128,53 @@ class StayOsViewModel(application: Application) : AndroidViewModel(application) 
     init {
         viewModelScope.launch {
             val prefs = prefsRepo.preferences.first()
-            _mainState.update { it.copy(serverBaseUrl = prefs.serverBaseUrl) }
+            _mainState.update {
+                it.copy(
+                    serverBaseUrl = prefs.serverBaseUrl,
+                    isCustomServerUrl = prefs.isCustomServerUrl
+                )
+            }
             prefs.preservedDraftOrder?.let { restoredDraft ->
-                _posState.update { it.copy(draftOrder = restoredDraft, selectedOutletId = restoredDraft.outletId.ifBlank { null }) }
+                _posState.update {
+                    it.copy(
+                        draftOrder = restoredDraft,
+                        selectedOutletId = restoredDraft.outletId.ifBlank { null }
+                    )
+                }
             }
         }
     }
 
-    fun updateServerUrl(url: String) {
-        _mainState.update {
-            it.copy(
-                serverBaseUrl = url,
-                connectionTestMessage = null,
-                connectionTestSuccess = null,
-                loginError = null
-            )
+    // --- Admin Setup / Device Provisioning ---
+
+    fun saveProvisionedServerUrl(url: String) {
+        val clean = url.trim().trimEnd('/').ifBlank { BuildConfig.DEFAULT_SERVER_URL }
+        viewModelScope.launch {
+            prefsRepo.saveServerBaseUrl(clean)
+            _mainState.update {
+                it.copy(
+                    serverBaseUrl = clean,
+                    isCustomServerUrl = clean != BuildConfig.DEFAULT_SERVER_URL,
+                    connectionTestMessage = null,
+                    connectionTestSuccess = null,
+                    loginError = null
+                )
+            }
+        }
+    }
+
+    fun resetProvisionedServerUrl() {
+        viewModelScope.launch {
+            prefsRepo.resetServerBaseUrl()
+            _mainState.update {
+                it.copy(
+                    serverBaseUrl = BuildConfig.DEFAULT_SERVER_URL,
+                    isCustomServerUrl = false,
+                    connectionTestMessage = null,
+                    connectionTestSuccess = null,
+                    loginError = null
+                )
+            }
         }
     }
 
@@ -140,13 +182,20 @@ class StayOsViewModel(application: Application) : AndroidViewModel(application) 
         val clean = url.trim().trimEnd('/')
         if (clean.isBlank()) {
             _mainState.update {
-                it.copy(connectionTestMessage = "Enter your LunaSynq server URL first.", connectionTestSuccess = false)
+                it.copy(connectionTestMessage = "Enter a valid LunaSynq server URL.", connectionTestSuccess = false)
             }
             return
         }
         viewModelScope.launch {
             prefsRepo.saveServerBaseUrl(clean)
-            _mainState.update { it.copy(isTestingConnection = true, connectionTestMessage = null, serverBaseUrl = clean) }
+            _mainState.update {
+                it.copy(
+                    isTestingConnection = true,
+                    connectionTestMessage = null,
+                    serverBaseUrl = clean,
+                    isCustomServerUrl = clean != BuildConfig.DEFAULT_SERVER_URL
+                )
+            }
             when (val res = repo.testConnection(clean)) {
                 is ApiResult.Success -> _mainState.update {
                     it.copy(isTestingConnection = false, connectionTestMessage = res.data, connectionTestSuccess = true)
@@ -158,16 +207,17 @@ class StayOsViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun loginWithPassword(serverUrl: String, username: String, password: String) {
-        val cleanUrl = serverUrl.trim().trimEnd('/')
+    // --- Authentication ---
+
+    fun loginWithPassword(username: String, password: String) {
+        val cleanUrl = _mainState.value.serverBaseUrl.trim().trimEnd('/')
         if (cleanUrl.isBlank() || username.isBlank() || password.isBlank()) {
-            _mainState.update { it.copy(loginError = "Server URL, username, and password are required.") }
+            _mainState.update { it.copy(loginError = "Username and password are required.") }
             return
         }
         viewModelScope.launch {
-            prefsRepo.saveServerBaseUrl(cleanUrl)
             prefsRepo.saveLastUsername(username)
-            _mainState.update { it.copy(isLoggingIn = true, loginError = null, serverBaseUrl = cleanUrl) }
+            _mainState.update { it.copy(isLoggingIn = true, loginError = null) }
             when (val res = repo.loginWithPassword(cleanUrl, username, password)) {
                 is ApiResult.Success -> onLoginSucceeded(res.data)
                 is ApiResult.Failure -> _mainState.update { it.copy(isLoggingIn = false, loginError = res.message) }
@@ -175,15 +225,14 @@ class StayOsViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun loginWithPin(serverUrl: String, pin: String) {
-        val cleanUrl = serverUrl.trim().trimEnd('/')
+    fun loginWithPin(pin: String) {
+        val cleanUrl = _mainState.value.serverBaseUrl.trim().trimEnd('/')
         if (cleanUrl.isBlank() || pin.length != 6) {
-            _mainState.update { it.copy(loginError = "Enter your LunaSynq server URL and 6-digit staff PIN.") }
+            _mainState.update { it.copy(loginError = "Enter your 6-digit staff PIN.") }
             return
         }
         viewModelScope.launch {
-            prefsRepo.saveServerBaseUrl(cleanUrl)
-            _mainState.update { it.copy(isLoggingIn = true, loginError = null, serverBaseUrl = cleanUrl) }
+            _mainState.update { it.copy(isLoggingIn = true, loginError = null) }
             when (val res = repo.loginWithPin(cleanUrl, pin)) {
                 is ApiResult.Success -> onLoginSucceeded(res.data)
                 is ApiResult.Failure -> _mainState.update { it.copy(isLoggingIn = false, loginError = res.message) }
@@ -192,6 +241,7 @@ class StayOsViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun onLoginSucceeded(session: ServerSession) {
+        val bizDate = session.businessDate.orEmpty()
         _mainState.update {
             it.copy(
                 isLoggingIn = false,
@@ -200,7 +250,14 @@ class StayOsViewModel(application: Application) : AndroidViewModel(application) 
                 globalConnectionError = null
             )
         }
-        // Load only modules authorized by the server session
+        _bossState.update {
+            it.copy(
+                datePreset = ReportDatePreset.BUSINESS_DAY,
+                fromDate = bizDate,
+                toDate = bizDate
+            )
+        }
+        // Load only modules strictly authorized by server permissions
         if (StayOsModule.WAITER_POS in session.allowedModules) refreshPosData()
         if (StayOsModule.HOUSEKEEPING in session.allowedModules) refreshHousekeepingData()
         if (StayOsModule.BOSS_REPORTING in session.allowedModules) refreshBossReports()
@@ -259,7 +316,9 @@ class StayOsViewModel(application: Application) : AndroidViewModel(application) 
             val billsRes = billsDeferred.await()
             val paymentsRes = paymentsDeferred.await()
 
-            val firstFailure = listOf(prodRes, catsRes, tablesRes, ordersRes).filterIsInstance<ApiResult.Failure>().firstOrNull()
+            val firstFailure = listOf(prodRes, catsRes, tablesRes, ordersRes)
+                .filterIsInstance<ApiResult.Failure>()
+                .firstOrNull()
             handleGlobalAuthOrNetworkError(firstFailure)
 
             _posState.update { cur ->
@@ -294,11 +353,6 @@ class StayOsViewModel(application: Application) : AndroidViewModel(application) 
             saveDraftAsync(updatedDraft)
             it.copy(selectedOutletId = outletId, draftOrder = updatedDraft)
         }
-        refreshPosData()
-    }
-
-    fun selectMenuSurface(surface: String?) {
-        _posState.update { it.copy(selectedMenuSurface = surface) }
         refreshPosData()
     }
 
@@ -373,11 +427,12 @@ class StayOsViewModel(application: Application) : AndroidViewModel(application) 
             _posState.update { it.copy(lastError = "Select a revenue center / outlet before sending order.") }
             return
         }
+        val actorId = _mainState.value.session.actorId
         val payloadDraft = curPos.draftOrder.copy(outletId = outletId)
 
         viewModelScope.launch {
             _posState.update { it.copy(isSubmittingOrder = true, lastError = null) }
-            when (val res = repo.createOrder(baseUrl, payloadDraft)) {
+            when (val res = repo.createOrder(baseUrl, payloadDraft, actorId)) {
                 is ApiResult.Success -> {
                     val nextDraft = DraftOrder(
                         clientRequestId = UUID.randomUUID().toString(),
@@ -394,7 +449,6 @@ class StayOsViewModel(application: Application) : AndroidViewModel(application) 
                     refreshPosData()
                 }
                 is ApiResult.Failure -> {
-                    // Keep exact draft & clientRequestId preserved on failure!
                     handleGlobalAuthOrNetworkError(res)
                     _posState.update { it.copy(isSubmittingOrder = false, lastError = res.message) }
                 }
@@ -420,16 +474,21 @@ class StayOsViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun triggerKotAction(orderId: String, action: String, kotId: String? = null) {
+    fun triggerKotAction(orderId: String, itemIds: List<String>, mode: String) {
         if (_posState.value.isSubmittingOrder) return
+        if (itemIds.isEmpty()) {
+            _posState.update { it.copy(lastError = "Select at least one order item before sending KOT.") }
+            return
+        }
         val baseUrl = _mainState.value.serverBaseUrl
+        val actorId = _mainState.value.session.actorId
         val key = UUID.randomUUID().toString()
         viewModelScope.launch {
             _posState.update { it.copy(isSubmittingOrder = true, lastError = null) }
-            when (val res = repo.submitKotAction(baseUrl, orderId, action, kotId, key)) {
+            when (val res = repo.submitKotAction(baseUrl, orderId, itemIds, mode, actorId, key)) {
                 is ApiResult.Success -> {
                     _posState.update { it.copy(isSubmittingOrder = false) }
-                    _mainState.update { it.copy(statusBannerMessage = "KOT $action acknowledged by server.") }
+                    _mainState.update { it.copy(statusBannerMessage = "KOT ($mode) acknowledged by LunaSynq.") }
                     refreshPosData()
                 }
                 is ApiResult.Failure -> {
@@ -442,11 +501,16 @@ class StayOsViewModel(application: Application) : AndroidViewModel(application) 
 
     fun createBillForOrder(orderId: String) {
         if (_posState.value.isSubmittingOrder) return
+        val actorId = _mainState.value.session.actorId
+        if (actorId.isBlank()) {
+            _posState.update { it.copy(lastError = "Authenticated actorId missing from session. Please sign in again.") }
+            return
+        }
         val baseUrl = _mainState.value.serverBaseUrl
         val key = UUID.randomUUID().toString()
         viewModelScope.launch {
             _posState.update { it.copy(isSubmittingOrder = true, lastError = null) }
-            when (val res = repo.createBillForOrder(baseUrl, orderId, key)) {
+            when (val res = repo.createBillForOrder(baseUrl, orderId, actorId, key)) {
                 is ApiResult.Success -> {
                     _posState.update { it.copy(isSubmittingOrder = false) }
                     _mainState.update { it.copy(statusBannerMessage = "Bill generated by LunaSynq server.") }
@@ -463,11 +527,16 @@ class StayOsViewModel(application: Application) : AndroidViewModel(application) 
     fun recordPayment(billId: String, method: String, amountTzs: Double, reference: String) {
         // Strict single-flight guard so double taps never double-charge
         if (_posState.value.isSubmittingPayment) return
+        val actorId = _mainState.value.session.actorId
+        if (actorId.isBlank()) {
+            _posState.update { it.copy(lastError = "Authenticated actorId missing from session. Please sign in again.") }
+            return
+        }
         val baseUrl = _mainState.value.serverBaseUrl
         val idempotencyKey = "pay_${billId}_${UUID.randomUUID()}"
         viewModelScope.launch {
             _posState.update { it.copy(isSubmittingPayment = true, lastError = null) }
-            when (val res = repo.recordPayment(baseUrl, billId, method, amountTzs, reference, idempotencyKey)) {
+            when (val res = repo.recordPayment(baseUrl, billId, actorId, method, amountTzs, reference, idempotencyKey)) {
                 is ApiResult.Success -> {
                     _posState.update { it.copy(isSubmittingPayment = false) }
                     _mainState.update { it.copy(statusBannerMessage = "Payment recorded by LunaSynq.") }
@@ -491,27 +560,28 @@ class StayOsViewModel(application: Application) : AndroidViewModel(application) 
     fun refreshHousekeepingData() {
         val baseUrl = _mainState.value.serverBaseUrl
         if (baseUrl.isBlank()) return
+        val session = _mainState.value.session
 
         viewModelScope.launch {
             _hkState.update { it.copy(isLoading = true, lastError = null, permissionDeniedMessage = null) }
-            val dashDef = async { repo.fetchHousekeepingDashboard(baseUrl) }
             val queueDef = async { repo.fetchWorkerQueue(baseUrl) }
-            val dispatchDef = async { repo.fetchHousekeepingDispatch(baseUrl) }
+            val dashDef = if (session.canAccessHkDispatch) async { repo.fetchHousekeepingDashboard(baseUrl) } else null
+            val dispatchDef = if (session.canAccessHkDispatch) async { repo.fetchHousekeepingDispatch(baseUrl) } else null
 
-            val dashRes = dashDef.await()
             val queueRes = queueDef.await()
-            val dispatchRes = dispatchDef.await()
+            val dashRes = dashDef?.await()
+            val dispatchRes = dispatchDef?.await()
 
-            val failures = listOf(dashRes, queueRes, dispatchRes).filterIsInstance<ApiResult.Failure>()
+            val failures = listOfNotNull(queueRes, dashRes, dispatchRes).filterIsInstance<ApiResult.Failure>()
             val permFailure = failures.firstOrNull { it.isPermissionDenied }
-            val firstError = failures.firstOrNull()
+            val firstError = failures.firstOrNull { !it.isPermissionDenied } ?: permFailure
             handleGlobalAuthOrNetworkError(firstError)
 
             _hkState.update { cur ->
                 cur.copy(
                     isLoading = false,
-                    dashboard = (dashRes as? ApiResult.Success)?.data ?: cur.dashboard,
                     workerQueue = (queueRes as? ApiResult.Success)?.data ?: cur.workerQueue,
+                    dashboard = (dashRes as? ApiResult.Success)?.data ?: cur.dashboard,
                     dispatchRooms = (dispatchRes as? ApiResult.Success)?.data?.first ?: cur.dispatchRooms,
                     dispatchTasks = (dispatchRes as? ApiResult.Success)?.data?.second ?: cur.dispatchTasks,
                     lastError = firstError?.message,
@@ -534,7 +604,7 @@ class StayOsViewModel(application: Application) : AndroidViewModel(application) 
             when (val res = repo.postWorkerQueueAction(baseUrl, taskId, action, note, key)) {
                 is ApiResult.Success -> {
                     _hkState.update { it.copy(isMutating = false, preservedNote = "") }
-                    _mainState.update { it.copy(statusBannerMessage = "Assignment updated ($action).") }
+                    _mainState.update { it.copy(statusBannerMessage = "Task updated ($action).") }
                     refreshHousekeepingData()
                 }
                 is ApiResult.Failure -> {
@@ -551,16 +621,16 @@ class StayOsViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun updateRoomCondition(roomId: String, action: String, condition: String?, reason: String) {
+    fun updateRoomCondition(roomNo: String, action: String, condition: String?, reason: String) {
         if (_hkState.value.isMutating) return
         val baseUrl = _mainState.value.serverBaseUrl
         val key = UUID.randomUUID().toString()
         viewModelScope.launch {
             _hkState.update { it.copy(isMutating = true, lastError = null, permissionDeniedMessage = null) }
-            when (val res = repo.updateHousekeepingRoom(baseUrl, roomId, action, condition, reason, key)) {
+            when (val res = repo.updateHousekeepingRoom(baseUrl, roomNo, action, condition, reason, key)) {
                 is ApiResult.Success -> {
                     _hkState.update { it.copy(isMutating = false, preservedNote = "") }
-                    _mainState.update { it.copy(statusBannerMessage = "Room updated by LunaSynq.") }
+                    _mainState.update { it.copy(statusBannerMessage = "Room $roomNo updated by LunaSynq.") }
                     refreshHousekeepingData()
                 }
                 is ApiResult.Failure -> {
@@ -579,17 +649,51 @@ class StayOsViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    // --- Boss Reporting ---
+    // --- Management / Boss Reporting ---
+
+    fun selectReportDatePreset(preset: ReportDatePreset) {
+        val session = _mainState.value.session
+        val bizDate = session.businessDate
+        val tz = session.timeZoneId
+        val (from, to) = when (preset) {
+            ReportDatePreset.BUSINESS_DAY -> (bizDate.orEmpty()) to (bizDate.orEmpty())
+            ReportDatePreset.LAST_7_DAYS -> {
+                val start = TanzaniaFormatters.shiftBusinessDate(bizDate, -6, tz).orEmpty()
+                start to bizDate.orEmpty()
+            }
+            ReportDatePreset.MONTH_TO_DATE -> {
+                val start = TanzaniaFormatters.monthStartForBusinessDate(bizDate, tz).orEmpty()
+                start to bizDate.orEmpty()
+            }
+            ReportDatePreset.CUSTOM -> _bossState.value.fromDate to _bossState.value.toDate
+        }
+        _bossState.update { it.copy(datePreset = preset, fromDate = from, toDate = to) }
+        if (preset != ReportDatePreset.CUSTOM) {
+            refreshBossReports()
+        }
+    }
+
+    fun updateCustomReportRange(fromDate: String, toDate: String) {
+        _bossState.update {
+            it.copy(
+                datePreset = ReportDatePreset.CUSTOM,
+                fromDate = fromDate.trim(),
+                toDate = toDate.trim()
+            )
+        }
+    }
 
     fun refreshBossReports() {
         val baseUrl = _mainState.value.serverBaseUrl
         if (baseUrl.isBlank()) return
+        val from = _bossState.value.fromDate.ifBlank { null }
+        val to = _bossState.value.toDate.ifBlank { null }
 
         viewModelScope.launch {
             _bossState.update { it.copy(isLoading = true, lastError = null) }
-            val perfDef = async { repo.fetchHotelPerformanceReport(baseUrl) }
-            val foDef = async { repo.fetchFrontOfficeReports(baseUrl) }
-            val posDef = async { repo.fetchPosSalesReport(baseUrl) }
+            val perfDef = async { repo.fetchHotelPerformanceReport(baseUrl, from, to) }
+            val foDef = async { repo.fetchFrontOfficeReports(baseUrl, from, to) }
+            val posDef = async { repo.fetchPosSalesReport(baseUrl, from, to) }
 
             val perfRes = perfDef.await()
             val foRes = foDef.await()

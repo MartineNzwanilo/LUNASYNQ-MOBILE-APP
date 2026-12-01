@@ -2,6 +2,7 @@ package com.example.util
 
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Currency
 import java.util.Date
 import java.util.Locale
@@ -49,6 +50,34 @@ object TanzaniaFormatters {
             timeZone = tz
         }
         return output.format(parsed)
+    }
+
+    /**
+     * Shifts a server businessDate ("yyyy-MM-dd") by deltaDays in the property's time zone.
+     * Never uses device wall-clock midnight when server businessDate is provided.
+     */
+    fun shiftBusinessDate(businessDate: String?, deltaDays: Int, timeZoneId: String = DEFAULT_TIMEZONE): String? {
+        if (businessDate.isNullOrBlank()) return null
+        val tz = resolveTimeZone(timeZoneId)
+        val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = tz }
+        val date = runCatching { fmt.parse(businessDate.take(10)) }.getOrNull() ?: return null
+        val cal = Calendar.getInstance(tz, Locale.US).apply {
+            time = date
+            add(Calendar.DAY_OF_MONTH, deltaDays)
+        }
+        return fmt.format(cal.time)
+    }
+
+    fun monthStartForBusinessDate(businessDate: String?, timeZoneId: String = DEFAULT_TIMEZONE): String? {
+        if (businessDate.isNullOrBlank()) return null
+        val tz = resolveTimeZone(timeZoneId)
+        val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = tz }
+        val date = runCatching { fmt.parse(businessDate.take(10)) }.getOrNull() ?: return null
+        val cal = Calendar.getInstance(tz, Locale.US).apply {
+            time = date
+            set(Calendar.DAY_OF_MONTH, 1)
+        }
+        return fmt.format(cal.time)
     }
 
     fun resolveTimeZone(timeZoneId: String?): TimeZone {

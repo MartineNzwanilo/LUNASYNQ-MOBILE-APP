@@ -1,6 +1,5 @@
 package com.example.data
 
-import com.example.model.ApiCallTrace
 import com.example.model.DraftOrder
 import com.example.model.HousekeepingRoom
 import com.example.model.HousekeepingTask
@@ -20,40 +19,25 @@ import com.example.model.ServerSession
 import com.example.network.ApiResult
 import com.example.network.StayOsHttpClient
 import com.example.network.StayOsJsonParser
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
 
 class StayOsRepository(
     private val http: StayOsHttpClient
 ) {
-    private val _traces = MutableStateFlow<List<ApiCallTrace>>(emptyList())
-    val traces: StateFlow<List<ApiCallTrace>> = _traces.asStateFlow()
-
-    private fun recordTrace(route: String, method: String, status: Int, body: String) {
-        val trace = ApiCallTrace(
-            route = route,
-            method = method,
-            statusCode = status,
-            bodySnippet = body.take(1500)
-        )
-        _traces.update { (listOf(trace) + it).take(30) }
-    }
-
+    /**
+     * Admin-only connection check. Never caches or returns raw server payload bodies.
+     */
     suspend fun testConnection(baseUrl: String): ApiResult<String> {
         val res = http.executeRaw(baseUrl, "/api/pos/taxes", method = "GET")
-        when (res) {
-            is ApiResult.Success -> recordTrace("/api/pos/taxes", "GET", res.statusCode, res.rawBody)
-            is ApiResult.Failure -> recordTrace("/api/pos/taxes", "GET", res.statusCode, res.rawBody.ifBlank { res.message })
-        }
-        // Any HTTP response (even 401 Unauthorized) proves the StayOS server is reachable!
-        return if (res is ApiResult.Failure && !res.isNetworkError && res.statusCode > 0) {
-            ApiResult.Success("Reachable (HTTP ${res.statusCode})", res.statusCode, res.rawBody)
-        } else {
-            res
+        // Any HTTP response (even 401 Unauthorized) proves the LunaSynq server is reachable.
+        return when (res) {
+            is ApiResult.Success -> ApiResult.Success("Reachable (HTTP ${res.statusCode})", res.statusCode, "")
+            is ApiResult.Failure -> if (!res.isNetworkError && res.statusCode > 0) {
+                ApiResult.Success("Reachable (HTTP ${res.statusCode})", res.statusCode, "")
+            } else {
+                res.copy(rawBody = "")
+            }
         }
     }
 
@@ -63,18 +47,12 @@ class StayOsRepository(
             put("password", password)
         }
         return when (val res = http.executeRaw(baseUrl, "/api/auth/login", "POST", body)) {
-            is ApiResult.Success -> {
-                recordTrace("/api/auth/login", "POST", res.statusCode, res.rawBody)
-                runCatching { StayOsJsonParser.parseSession(res.data, username) }
-                    .fold(
-                        onSuccess = { ApiResult.Success(it, res.statusCode, res.rawBody) },
-                        onFailure = { ApiResult.Failure(res.statusCode, "Unexpected login response shape: ${it.message}", res.rawBody) }
-                    )
-            }
-            is ApiResult.Failure -> {
-                recordTrace("/api/auth/login", "POST", res.statusCode, res.rawBody.ifBlank { res.message })
-                res
-            }
+            is ApiResult.Success -> runCatching { StayOsJsonParser.parseSession(res.data, username) }
+                .fold(
+                    onSuccess = { ApiResult.Success(it, res.statusCode, "") },
+                    onFailure = { ApiResult.Failure(res.statusCode, "Unexpected login response shape: ${it.message}") }
+                )
+            is ApiResult.Failure -> res.copy(rawBody = "")
         }
     }
 
@@ -83,27 +61,17 @@ class StayOsRepository(
             put("pin", pin.trim())
         }
         return when (val res = http.executeRaw(baseUrl, "/api/auth/pin/login", "POST", body)) {
-            is ApiResult.Success -> {
-                recordTrace("/api/auth/pin/login", "POST", res.statusCode, res.rawBody)
-                runCatching { StayOsJsonParser.parseSession(res.data) }
-                    .fold(
-                        onSuccess = { ApiResult.Success(it, res.statusCode, res.rawBody) },
-                        onFailure = { ApiResult.Failure(res.statusCode, "Unexpected PIN login response shape: ${it.message}", res.rawBody) }
-                    )
-            }
-            is ApiResult.Failure -> {
-                recordTrace("/api/auth/pin/login", "POST", res.statusCode, res.rawBody.ifBlank { res.message })
-                res
-            }
+            is ApiResult.Success -> runCatching { StayOsJsonParser.parseSession(res.data) }
+                .fold(
+                    onSuccess = { ApiResult.Success(it, res.statusCode, "") },
+                    onFailure = { ApiResult.Failure(res.statusCode, "Unexpected PIN login response shape: ${it.message}") }
+                )
+            is ApiResult.Failure -> res.copy(rawBody = "")
         }
     }
 
     suspend fun logout(baseUrl: String) {
-        val res = http.executeRaw(baseUrl, "/api/auth/logout", "POST", JSONObject())
-        when (res) {
-            is ApiResult.Success -> recordTrace("/api/auth/logout", "POST", res.statusCode, res.rawBody)
-            is ApiResult.Failure -> recordTrace("/api/auth/logout", "POST", res.statusCode, res.message)
-        }
+        http.executeRaw(baseUrl, "/api/auth/logout", "POST", JSONObject())
         http.cookieJar.clearAll()
     }
 
@@ -141,7 +109,7 @@ class StayOsRepository(
     suspend fun fetchOrders(baseUrl: String): ApiResult<List<PosOrder>> =
         mapRaw(baseUrl, "/api/pos/order", "GET") { StayOsJsonParser.parseOrders(it) }
 
-    suspend fun createOrder(baseUrl: String, draft: DraftOrder): ApiResult<PosOrder?> {
+    suspend fun createOrder(baseUrl: String, draft: DraftOrder, actorId: String): ApiResult<PosOrder?> {
         val linesArr = JSONArray()
         for (line in draft.lines) {
             linesArr.put(
@@ -158,7 +126,9 @@ class StayOsRepository(
             put("revenueCenterId", draft.outletId)
             if (!draft.tableId.isNullOrBlank()) put("tableId", draft.tableId)
             if (draft.guestNote.isNotBlank()) put("note", draft.guestNote)
+            if (actorId.isNotBlank()) put("actorId", actorId)
             put("clientRequestId", draft.clientRequestId)
+            put("idempotencyKey", draft.clientRequestId)
             put("lines", linesArr)
         }
         return mapRaw(
@@ -170,66 +140,104 @@ class StayOsRepository(
         ) { StayOsJsonParser.parseSingleOrder(it) }
     }
 
-    suspend fun cancelOrder(baseUrl: String, orderId: String): ApiResult<String> {
+    suspend fun cancelOrder(baseUrl: String, orderId: String): ApiResult<Unit> {
         return mapRaw(
             baseUrl = baseUrl,
             route = "/api/pos/order",
             method = "DELETE",
             queryParams = mapOf("orderId" to orderId, "id" to orderId)
-        ) { it }
+        ) { }
     }
 
     suspend fun fetchKots(baseUrl: String): ApiResult<List<PosKotTicket>> =
         mapRaw(baseUrl, "/api/pos/kot", "GET") { StayOsJsonParser.parseKots(it) }
 
+    /**
+     * Builds the exact POST /api/pos/kot JSON payload: orderId, itemIds, and mode ("SEND" or "HOLD").
+     */
+    fun buildKotPayload(
+        orderId: String,
+        itemIds: List<String>,
+        mode: String,
+        idempotencyKey: String,
+        actorId: String
+    ): JSONObject = JSONObject().apply {
+        put("orderId", orderId)
+        put("itemIds", JSONArray(itemIds))
+        put("mode", mode) // "SEND" or "HOLD"
+        if (actorId.isNotBlank()) put("actorId", actorId)
+        put("idempotencyKey", idempotencyKey)
+        put("clientRequestId", idempotencyKey)
+    }
+
     suspend fun submitKotAction(
         baseUrl: String,
         orderId: String,
-        action: String, // "SEND" or "HOLD"
-        kotId: String? = null,
+        itemIds: List<String>,
+        mode: String, // "SEND" or "HOLD"
+        actorId: String,
         idempotencyKey: String
-    ): ApiResult<String> {
-        val method = if (kotId == null) "POST" else "PATCH"
-        val body = JSONObject().apply {
-            put("orderId", orderId)
-            if (kotId != null) put("kotId", kotId)
-            put("action", action)
-            put("clientRequestId", idempotencyKey)
-        }
-        return mapRaw(baseUrl, "/api/pos/kot", method, jsonBody = body, idempotencyKey = idempotencyKey) { it }
+    ): ApiResult<Unit> {
+        val body = buildKotPayload(orderId, itemIds, mode, idempotencyKey, actorId)
+        return mapRaw(baseUrl, "/api/pos/kot", "POST", jsonBody = body, idempotencyKey = idempotencyKey) { }
     }
 
     suspend fun fetchBills(baseUrl: String): ApiResult<List<PosBill>> =
         mapRaw(baseUrl, "/api/pos/bill", "GET") { StayOsJsonParser.parseBills(it) }
 
-    suspend fun createBillForOrder(baseUrl: String, orderId: String, idempotencyKey: String): ApiResult<String> {
-        val body = JSONObject().apply {
-            put("orderId", orderId)
-            put("clientRequestId", idempotencyKey)
-        }
-        return mapRaw(baseUrl, "/api/pos/bill", "POST", jsonBody = body, idempotencyKey = idempotencyKey) { it }
+    fun buildCreateBillPayload(
+        orderId: String,
+        actorId: String,
+        idempotencyKey: String
+    ): JSONObject = JSONObject().apply {
+        put("orderId", orderId)
+        put("actorId", actorId)
+        put("idempotencyKey", idempotencyKey)
+        put("clientRequestId", idempotencyKey)
+    }
+
+    suspend fun createBillForOrder(
+        baseUrl: String,
+        orderId: String,
+        actorId: String,
+        idempotencyKey: String
+    ): ApiResult<Unit> {
+        val body = buildCreateBillPayload(orderId, actorId, idempotencyKey)
+        return mapRaw(baseUrl, "/api/pos/bill", "POST", jsonBody = body, idempotencyKey = idempotencyKey) { }
     }
 
     suspend fun fetchPayments(baseUrl: String): ApiResult<List<PosPayment>> =
         mapRaw(baseUrl, "/api/pos/payment", "GET") { StayOsJsonParser.parsePayments(it) }
 
-    suspend fun recordPayment(
-        baseUrl: String,
+    fun buildPaymentPayload(
         billId: String,
+        actorId: String,
         method: String,
         amountTzs: Double,
         reference: String,
         idempotencyKey: String
-    ): ApiResult<String> {
-        val body = JSONObject().apply {
-            put("billId", billId)
-            put("method", method)
-            put("paymentMethod", method)
-            put("amount", amountTzs)
-            if (reference.isNotBlank()) put("reference", reference)
-            put("clientRequestId", idempotencyKey)
-        }
-        return mapRaw(baseUrl, "/api/pos/payment", "POST", jsonBody = body, idempotencyKey = idempotencyKey) { it }
+    ): JSONObject = JSONObject().apply {
+        put("billId", billId)
+        put("actorId", actorId)
+        put("method", method)
+        put("paymentMethod", method)
+        put("amount", amountTzs)
+        if (reference.isNotBlank()) put("reference", reference)
+        put("idempotencyKey", idempotencyKey)
+        put("clientRequestId", idempotencyKey)
+    }
+
+    suspend fun recordPayment(
+        baseUrl: String,
+        billId: String,
+        actorId: String,
+        method: String,
+        amountTzs: Double,
+        reference: String,
+        idempotencyKey: String
+    ): ApiResult<Unit> {
+        val body = buildPaymentPayload(billId, actorId, method, amountTzs, reference, idempotencyKey)
+        return mapRaw(baseUrl, "/api/pos/payment", "POST", jsonBody = body, idempotencyKey = idempotencyKey) { }
     }
 
     // --- Housekeeping ---
@@ -250,15 +258,16 @@ class StayOsRepository(
         action: String,
         note: String,
         idempotencyKey: String
-    ): ApiResult<String> {
+    ): ApiResult<Unit> {
         val body = JSONObject().apply {
             put("taskId", taskId)
             put("assignmentId", taskId)
             put("action", action)
             if (note.isNotBlank()) put("note", note)
+            put("idempotencyKey", idempotencyKey)
             put("clientRequestId", idempotencyKey)
         }
-        return mapRaw(baseUrl, "/api/essential/housekeeping/worker/queue", "POST", jsonBody = body, idempotencyKey = idempotencyKey) { it }
+        return mapRaw(baseUrl, "/api/essential/housekeeping/worker/queue", "POST", jsonBody = body, idempotencyKey = idempotencyKey) { }
     }
 
     suspend fun fetchHousekeepingDispatch(baseUrl: String): ApiResult<Pair<List<HousekeepingRoom>, List<HousekeepingTask>>> =
@@ -266,43 +275,87 @@ class StayOsRepository(
             StayOsJsonParser.parseHousekeepingRooms(it) to StayOsJsonParser.parseHousekeepingTasks(it)
         }
 
-    suspend fun updateHousekeepingRoom(
-        baseUrl: String,
-        roomId: String,
-        action: String, // e.g. "SET_CONDITION", "MARK_OUT_OF_ORDER", "REOPEN"
+    fun buildRoomUpdatePayload(
+        roomNo: String,
+        action: String, // "SET_CONDITION", "MARK_OOO", "REOPEN_ROOM"
         condition: String?,
         reason: String,
         idempotencyKey: String
-    ): ApiResult<String> {
-        val body = JSONObject().apply {
-            put("roomId", roomId)
-            put("action", action)
-            if (!condition.isNullOrBlank()) put("condition", condition)
-            if (reason.isNotBlank()) {
-                put("reason", reason)
-                put("note", reason)
-            }
-            put("clientRequestId", idempotencyKey)
+    ): JSONObject = JSONObject().apply {
+        put("roomNo", roomNo)
+        put("action", action)
+        if (!condition.isNullOrBlank()) put("condition", condition)
+        if (reason.isNotBlank()) {
+            put("reason", reason)
+            put("note", reason)
         }
-        return mapRaw(baseUrl, "/api/essential/housekeeping/rooms", "PATCH", jsonBody = body, idempotencyKey = idempotencyKey) { it }
+        put("idempotencyKey", idempotencyKey)
+        put("clientRequestId", idempotencyKey)
     }
 
-    // --- Boss Reporting ---
+    suspend fun updateHousekeepingRoom(
+        baseUrl: String,
+        roomNo: String,
+        action: String, // "SET_CONDITION", "MARK_OOO", or "REOPEN_ROOM"
+        condition: String?,
+        reason: String,
+        idempotencyKey: String
+    ): ApiResult<Unit> {
+        val body = buildRoomUpdatePayload(roomNo, action, condition, reason, idempotencyKey)
+        return mapRaw(baseUrl, "/api/essential/housekeeping/rooms", "PATCH", jsonBody = body, idempotencyKey = idempotencyKey) { }
+    }
 
-    suspend fun fetchHotelPerformanceReport(baseUrl: String): ApiResult<ReportSection> =
-        mapRaw(baseUrl, "/api/essential/reports/hotel-performance", "GET") {
-            StayOsJsonParser.parseReportSection("Hotel Performance", it)
-        }
+    // --- Management / Boss Reporting ---
 
-    suspend fun fetchFrontOfficeReports(baseUrl: String): ApiResult<ReportSection> =
-        mapRaw(baseUrl, "/api/essential/front-office/reports", "GET") {
-            StayOsJsonParser.parseReportSection("Front Office Reports", it)
+    suspend fun fetchHotelPerformanceReport(
+        baseUrl: String,
+        fromDate: String?,
+        toDate: String?
+    ): ApiResult<ReportSection> {
+        val params = buildDateRangeParams(fromDate, toDate)
+        return mapRaw(baseUrl, "/api/essential/reports/hotel-performance", "GET", queryParams = params) {
+            StayOsJsonParser.parseReportSection("Hotel Performance", it, fromDate, toDate)
         }
+    }
 
-    suspend fun fetchPosSalesReport(baseUrl: String): ApiResult<ReportSection> =
-        mapRaw(baseUrl, "/api/pos/reports/sales", "GET") {
-            StayOsJsonParser.parseReportSection("POS Sales Report", it)
+    suspend fun fetchFrontOfficeReports(
+        baseUrl: String,
+        fromDate: String?,
+        toDate: String?
+    ): ApiResult<ReportSection> {
+        val params = buildDateRangeParams(fromDate, toDate)
+        return mapRaw(baseUrl, "/api/essential/front-office/reports", "GET", queryParams = params) {
+            StayOsJsonParser.parseReportSection("Front Office Reports", it, fromDate, toDate)
         }
+    }
+
+    suspend fun fetchPosSalesReport(
+        baseUrl: String,
+        fromDate: String?,
+        toDate: String?
+    ): ApiResult<ReportSection> {
+        val params = buildDateRangeParams(fromDate, toDate)
+        return mapRaw(baseUrl, "/api/pos/reports/sales", "GET", queryParams = params) {
+            StayOsJsonParser.parseReportSection("POS Sales Report", it, fromDate, toDate)
+        }
+    }
+
+    private fun buildDateRangeParams(fromDate: String?, toDate: String?): Map<String, String> = buildMap {
+        if (!fromDate.isNullOrBlank()) {
+            put("from", fromDate)
+            put("fromDate", fromDate)
+            put("startDate", fromDate)
+        }
+        if (!toDate.isNullOrBlank()) {
+            put("to", toDate)
+            put("toDate", toDate)
+            put("endDate", toDate)
+        }
+        if (!fromDate.isNullOrBlank() && fromDate == toDate) {
+            put("businessDate", fromDate)
+            put("date", fromDate)
+        }
+    }
 
     private suspend fun <T> mapRaw(
         baseUrl: String,
@@ -315,17 +368,13 @@ class StayOsRepository(
     ): ApiResult<T> {
         return when (val res = http.executeRaw(baseUrl, route, method, jsonBody, queryParams, idempotencyKey)) {
             is ApiResult.Success -> {
-                recordTrace(route, method, res.statusCode, res.rawBody)
                 runCatching { mapper(res.data) }
                     .fold(
-                        onSuccess = { ApiResult.Success(it, res.statusCode, res.rawBody) },
-                        onFailure = { ApiResult.Failure(res.statusCode, "Response parse issue on $route: ${it.message}", res.rawBody) }
+                        onSuccess = { ApiResult.Success(it, res.statusCode, "") },
+                        onFailure = { ApiResult.Failure(res.statusCode, "Response parse issue on $route: ${it.message}") }
                     )
             }
-            is ApiResult.Failure -> {
-                recordTrace(route, method, res.statusCode, res.rawBody.ifBlank { res.message })
-                res
-            }
+            is ApiResult.Failure -> res.copy(rawBody = "")
         }
     }
 }

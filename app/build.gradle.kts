@@ -20,6 +20,7 @@ android {
     versionName = "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    buildConfigField("String", "DEFAULT_SERVER_URL", "\"https://app.lunasynq.com\"")
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,

@@ -9,6 +9,7 @@ import com.example.model.PosModifierGroup
 import com.example.model.PosModifierLink
 import com.example.model.PosModifierOption
 import com.example.model.PosOrder
+import com.example.model.PosOrderLineItem
 import com.example.model.PosOutlet
 import com.example.model.PosPayment
 import com.example.model.PosProduct
@@ -22,30 +23,40 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Tolerant JSON mapper for StayOS route handlers.
- * Preserves server-computed values verbatim and surfaces raw keys for reporting/inspection.
+ * Tolerant JSON mapper for LunaSynq route handlers.
+ * Derives UI access strictly from explicit server-returned permissions/modules
+ * (never guessing from role-name text) and preserves server-computed totals.
  */
 object StayOsJsonParser {
 
     fun parseSession(rawJson: String, fallbackUsername: String = ""): ServerSession {
         val root = JSONObject(rawJson)
-        val userObj = root.optJSONObject("user") ?: root.optJSONObject("staff") ?: root.optJSONObject("session")?.optJSONObject("user") ?: root
-        val propertyObj = root.optJSONObject("property") ?: root.optJSONObject("activeProperty") ?: root.optJSONObject("hotel")
+        val userObj = root.optJSONObject("user")
+            ?: root.optJSONObject("staff")
+            ?: root.optJSONObject("session")?.optJSONObject("user")
+            ?: root
+        val propertyObj = root.optJSONObject("property")
+            ?: root.optJSONObject("activeProperty")
+            ?: root.optJSONObject("hotel")
 
         val username = userObj.firstNonBlank("username", "email", "handle") ?: fallbackUsername
         val displayName = userObj.firstNonBlank("name", "fullName", "displayName", "username") ?: username
         val userId = userObj.firstNonBlank("id", "userId", "staffId")
+            ?: root.firstNonBlank("userId", "actorId", "staffId")
         val role = userObj.firstNonBlank("role", "roleName", "userRole") ?: root.firstNonBlank("role") ?: ""
 
+        // Collect ONLY explicit permissions and module declarations — never role-name strings.
         val perms = mutableListOf<String>()
         collectStrings(root.opt("permissions"), perms)
         collectStrings(userObj.opt("permissions"), perms)
+        collectStrings(root.optJSONObject("session")?.opt("permissions"), perms)
         collectStrings(root.opt("modules"), perms)
         collectStrings(userObj.opt("modules"), perms)
         collectStrings(root.opt("allowedModules"), perms)
         collectStrings(userObj.opt("allowedModules"), perms)
 
-        val allowedModules = deriveAllowedModules(role, perms, root)
+        val distinctPerms = perms.distinct()
+        val access = deriveExplicitAccess(distinctPerms, root, userObj)
 
         val propertyName = propertyObj?.firstNonBlank("name", "title", "propertyName")
             ?: root.firstNonBlank("propertyName", "hotelName")
@@ -68,44 +79,141 @@ object StayOsJsonParser {
             username = username,
             displayName = displayName,
             serverRole = role,
-            rawPermissions = perms.distinct(),
-            allowedModules = allowedModules,
+            rawPermissions = distinctPerms,
+            allowedModules = access.modules,
+            canAccessHkDispatch = access.hkDispatch,
+            canManageHkRooms = access.hkRooms,
+            canAccessAdminSetup = access.adminSetup,
             propertyId = propertyId,
             propertyName = propertyName,
             businessDate = businessDate,
             timeZoneId = tz,
-            isTrainingMode = training,
-            rawJson = rawJson
+            isTrainingMode = training
         )
     }
 
-    private fun deriveAllowedModules(role: String, perms: List<String>, root: JSONObject): Set<StayOsModule> {
-        val tokens = (perms + role).map { it.lowercase() }
-        val result = mutableSetOf<StayOsModule>()
+    private data class ExplicitAccess(
+        val modules: Set<StayOsModule>,
+        val hkDispatch: Boolean,
+        val hkRooms: Boolean,
+        val adminSetup: Boolean
+    )
 
-        // Explicit module booleans if returned by StayOS
-        val modulesObj = root.optJSONObject("allowedModules") ?: root.optJSONObject("modules")
-        if (modulesObj != null) {
-            if (modulesObj.optBoolean("pos", false) || modulesObj.optBoolean("waiterPos", false)) result.add(StayOsModule.WAITER_POS)
-            if (modulesObj.optBoolean("housekeeping", false)) result.add(StayOsModule.HOUSEKEEPING)
-            if (modulesObj.optBoolean("reports", false) || modulesObj.optBoolean("bossReports", false)) result.add(StayOsModule.BOSS_REPORTING)
+    private fun deriveExplicitAccess(
+        perms: List<String>,
+        root: JSONObject,
+        userObj: JSONObject
+    ): ExplicitAccess {
+        val tokens = perms.map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+        val modules = mutableSetOf<StayOsModule>()
+        var hkDispatch = false
+        var hkRooms = false
+        var adminSetup = false
+
+        // 1. Explicit module booleans returned by server
+        val moduleObjs = listOfNotNull(
+            root.optJSONObject("allowedModules"),
+            root.optJSONObject("modules"),
+            userObj.optJSONObject("allowedModules"),
+            userObj.optJSONObject("modules")
+        )
+        for (obj in moduleObjs) {
+            if (obj.optBoolean("pos", false) || obj.optBoolean("waiterPos", false) || obj.optBoolean("waiter_pos", false)) {
+                modules.add(StayOsModule.WAITER_POS)
+            }
+            if (obj.optBoolean("housekeeping", false)) {
+                modules.add(StayOsModule.HOUSEKEEPING)
+            }
+            if (obj.optBoolean("housekeepingDispatch", false) || obj.optBoolean("housekeeping_dispatch", false)) {
+                modules.add(StayOsModule.HOUSEKEEPING)
+                hkDispatch = true
+            }
+            if (obj.optBoolean("housekeepingRooms", false) || obj.optBoolean("housekeeping_rooms", false)) {
+                modules.add(StayOsModule.HOUSEKEEPING)
+                hkRooms = true
+            }
+            if (obj.optBoolean("reports", false) || obj.optBoolean("bossReports", false) || obj.optBoolean("boss_reports", false)) {
+                modules.add(StayOsModule.BOSS_REPORTING)
+            }
+            if (obj.optBoolean("admin", false) || obj.optBoolean("diagnostics", false) || obj.optBoolean("deviceSetup", false)) {
+                adminSetup = true
+            }
         }
 
+        // 2. Explicit permission strings returned by server (never role-name text)
         for (t in tokens) {
-            if (t.contains("pos") || t.contains("waiter") || t.contains("restaurant") || t.contains("order") || t.contains("cashier") || t.contains("f&b")) {
-                result.add(StayOsModule.WAITER_POS)
+            if (t == "*" || t == "*:*" || t == "all") {
+                modules.addAll(StayOsModule.entries)
+                hkDispatch = true
+                hkRooms = true
+                adminSetup = true
+                continue
             }
-            if (t.contains("housekeeping") || t.contains("hk") || t.contains("attendant") || t.contains("room_care") || t.contains("cleaner")) {
-                result.add(StayOsModule.HOUSEKEEPING)
+
+            // Waiter POS permissions
+            if (
+                t == "pos" || t == "waiter_pos" || t == "waiterpos" ||
+                t.startsWith("pos:") || t.startsWith("pos.") ||
+                t.startsWith("restaurant:") || t.startsWith("restaurant.") ||
+                t == "orders:write" || t == "kot:write" || t == "bill:write" || t == "payment:write"
+            ) {
+                modules.add(StayOsModule.WAITER_POS)
             }
-            if (t.contains("report") || t.contains("boss") || t.contains("owner") || t.contains("director") || t.contains("gm") || t.contains("general_manager") || t.contains("finance") || t.contains("admin") || t.contains("super")) {
-                result.add(StayOsModule.BOSS_REPORTING)
+
+            // Housekeeping permissions
+            if (t == "housekeeping" || t.startsWith("housekeeping:") || t.startsWith("housekeeping.") || t.startsWith("hk:") || t.startsWith("hk.")) {
+                modules.add(StayOsModule.HOUSEKEEPING)
             }
-            if (t == "admin" || t == "superadmin" || t == "owner" || t == "manager" || t == "gm" || t == "boss") {
-                result.addAll(StayOsModule.entries)
+            if (
+                t == "housekeeping:*" || t == "hk:*" ||
+                t.contains("housekeeping:dispatch") || t.contains("housekeeping.dispatch") || t.contains("hk:dispatch") ||
+                t.contains("housekeeping:supervisor") || t.contains("housekeeping.supervisor") ||
+                t.contains("housekeeping:manage") || t.contains("housekeeping.manage") ||
+                t.contains("housekeeping:assign") || t.contains("housekeeping.assign")
+            ) {
+                modules.add(StayOsModule.HOUSEKEEPING)
+                hkDispatch = true
+            }
+            if (
+                t == "housekeeping:*" || t == "hk:*" ||
+                t.contains("housekeeping:rooms") || t.contains("housekeeping.rooms") ||
+                t.contains("housekeeping:room") || t.contains("housekeeping.room") ||
+                t.contains("housekeeping:ooo") || t.contains("housekeeping:manage") ||
+                t.contains("housekeeping:supervisor")
+            ) {
+                modules.add(StayOsModule.HOUSEKEEPING)
+                hkRooms = true
+            }
+
+            // Reports permissions
+            if (
+                t == "reports" || t == "boss_reports" || t == "bossreports" ||
+                t.startsWith("reports:") || t.startsWith("reports.") ||
+                t.startsWith("report:") || t.startsWith("report.") ||
+                t.contains("hotel_performance") || t.contains("hotel-performance") ||
+                t.contains("front_office.reports") || t.contains("front-office:reports") ||
+                t.contains("pos:reports") || t.contains("pos.reports") ||
+                t.contains("pos_sales_report")
+            ) {
+                modules.add(StayOsModule.BOSS_REPORTING)
+            }
+
+            // Admin setup & connection diagnostics permissions
+            if (
+                t == "admin:*" || t == "system:config" || t == "device:setup" ||
+                t.startsWith("admin:") || t.startsWith("admin.") ||
+                t.contains("diagnostics") || t.contains("server_setup") || t.contains("settings:server")
+            ) {
+                adminSetup = true
             }
         }
-        return result
+
+        return ExplicitAccess(
+            modules = modules,
+            hkDispatch = hkDispatch,
+            hkRooms = hkRooms,
+            adminSetup = adminSetup
+        )
     }
 
     fun parseProductsAndOutlets(rawJson: String): Pair<List<PosProduct>, List<PosOutlet>> {
@@ -267,16 +375,30 @@ object StayOsJsonParser {
 
     private fun parseSingleOrderObj(obj: JSONObject): PosOrder {
         val id = obj.firstNonBlank("id", "orderId") ?: ""
-        val linesArr = obj.optJSONArray("lines") ?: obj.optJSONArray("items") ?: JSONArray()
-        val lineStrings = buildList {
-            for (j in 0 until linesArr.length()) {
-                val line = linesArr.optJSONObject(j) ?: continue
-                val qty = line.optInt("quantity", line.optInt("qty", 1))
-                val name = line.firstNonBlank("productName", "name", "title")
-                    ?: line.optJSONObject("product")?.firstNonBlank("name")
-                    ?: "Item"
-                add("${qty}x $name")
+        val linesArr = obj.optJSONArray("lines") ?: obj.optJSONArray("items") ?: obj.optJSONArray("orderItems") ?: JSONArray()
+        val parsedLines = mutableListOf<PosOrderLineItem>()
+        val lineStrings = mutableListOf<String>()
+        for (j in 0 until linesArr.length()) {
+            val line = linesArr.optJSONObject(j) ?: continue
+            val lineId = line.firstNonBlank("id", "itemId", "orderItemId", "lineId") ?: ""
+            val qty = line.optInt("quantity", line.optInt("qty", 1))
+            val name = line.firstNonBlank("productName", "name", "title")
+                ?: line.optJSONObject("product")?.firstNonBlank("name")
+                ?: "Item"
+            val kotStatus = line.firstNonBlank("kotStatus", "kitchenStatus", "status")?.uppercase()
+            val lineTotal = line.firstDouble("total", "lineTotal", "amount")
+            if (lineId.isNotBlank()) {
+                parsedLines.add(
+                    PosOrderLineItem(
+                        id = lineId,
+                        productName = name,
+                        quantity = qty,
+                        kotStatus = kotStatus,
+                        lineTotalTzs = lineTotal
+                    )
+                )
             }
+            lineStrings.add("${qty}x $name")
         }
         return PosOrder(
             id = id,
@@ -289,8 +411,8 @@ object StayOsJsonParser {
             serverTaxTzs = obj.firstDouble("tax", "taxAmount", "vatAmount"),
             serverTotalTzs = obj.firstDouble("total", "totalAmount", "grandTotal"),
             createdAt = obj.firstNonBlank("createdAt", "updatedAt"),
-            linesSummary = lineStrings,
-            rawJson = obj.toString()
+            lines = parsedLines,
+            linesSummary = lineStrings
         )
     }
 
@@ -375,11 +497,12 @@ object StayOsJsonParser {
         return buildList {
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
-                val id = obj.firstNonBlank("id", "roomId") ?: continue
+                val id = obj.firstNonBlank("id", "roomId") ?: obj.firstNonBlank("roomNo", "roomNumber") ?: continue
+                val roomNo = obj.firstNonBlank("roomNo", "roomNumber", "number", "name") ?: id
                 add(
                     HousekeepingRoom(
                         id = id,
-                        roomNumber = obj.firstNonBlank("roomNumber", "number", "name") ?: id,
+                        roomNumber = roomNo,
                         floor = obj.firstNonBlank("floor", "wing"),
                         roomType = obj.firstNonBlank("roomType", "type", "category"),
                         condition = (obj.firstNonBlank("condition", "hkStatus", "housekeepingStatus", "status") ?: "UNKNOWN").uppercase(),
@@ -404,7 +527,9 @@ object StayOsJsonParser {
                     HousekeepingTask(
                         id = id,
                         roomId = obj.firstNonBlank("roomId") ?: roomObj?.firstNonBlank("id") ?: id,
-                        roomNumber = obj.firstNonBlank("roomNumber") ?: roomObj?.firstNonBlank("roomNumber", "number") ?: "Room",
+                        roomNumber = obj.firstNonBlank("roomNo", "roomNumber")
+                            ?: roomObj?.firstNonBlank("roomNo", "roomNumber", "number")
+                            ?: "Room",
                         taskType = (obj.firstNonBlank("taskType", "type", "action") ?: "CLEANING").uppercase(),
                         status = (obj.firstNonBlank("status", "state") ?: "PENDING").uppercase(),
                         priority = obj.firstNonBlank("priority")?.uppercase(),
@@ -418,56 +543,48 @@ object StayOsJsonParser {
         }
     }
 
-    fun parseReportSection(title: String, rawJson: String): ReportSection {
-        val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return ReportSection(title = title, rawJson = rawJson)
-        val payload = root.optJSONObject("report") ?: root.optJSONObject("summary") ?: root.optJSONObject("data") ?: root
-        val businessDate = root.firstNonBlank("businessDate", "auditDate") ?: payload.firstNonBlank("businessDate", "auditDate")
+    fun parseReportSection(
+        title: String,
+        rawJson: String,
+        requestedFromDate: String? = null,
+        requestedToDate: String? = null
+    ): ReportSection {
+        val trimmed = rawJson.trim()
+        val root = runCatching { JSONObject(trimmed) }.getOrNull()
+        if (root == null) {
+            // Handle top-level JSON array response gracefully as breakdown rows
+            val arr = runCatching { JSONArray(trimmed) }.getOrNull()
+            val rows = if (arr != null) parseBreakdownArray(arr) else emptyList()
+            return ReportSection(
+                title = title,
+                fromDate = requestedFromDate,
+                toDate = requestedToDate,
+                breakdownRows = rows
+            )
+        }
+
+        val payload = root.optJSONObject("report")
+            ?: root.optJSONObject("summary")
+            ?: root.optJSONObject("data")
+            ?: root
+        val businessDate = root.firstNonBlank("businessDate", "auditDate")
+            ?: payload.firstNonBlank("businessDate", "auditDate")
+        val fromDate = root.firstNonBlank("fromDate", "startDate", "from")
+            ?: payload.firstNonBlank("fromDate", "startDate", "from")
+            ?: requestedFromDate
+        val toDate = root.firstNonBlank("toDate", "endDate", "to")
+            ?: payload.firstNonBlank("toDate", "endDate", "to")
+            ?: requestedToDate
 
         val metrics = mutableListOf<Pair<String, String>>()
         val breakdownRows = mutableListOf<Map<String, String>>()
 
-        val keys = payload.keys()
-        while (keys.hasNext()) {
-            val key = keys.next()
-            if (key == "businessDate" || key == "auditDate" || key == "raw") continue
-            val value = payload.opt(key)
-            when (value) {
-                is Number -> {
-                    metrics.add(prettifyKey(key) to formatServerNumericMetric(key, value.toDouble()))
-                }
-                is String -> {
-                    if (value.isNotBlank() && value.length <= 64) {
-                        metrics.add(prettifyKey(key) to value)
-                    }
-                }
-                is JSONObject -> {
-                    val subKeys = value.keys()
-                    while (subKeys.hasNext()) {
-                        val sk = subKeys.next()
-                        val sv = value.opt(sk)
-                        if (sv is Number) {
-                            metrics.add("${prettifyKey(key)} • ${prettifyKey(sk)}" to formatServerNumericMetric(sk, sv.toDouble()))
-                        } else if (sv is String && sv.isNotBlank() && sv.length <= 48) {
-                            metrics.add("${prettifyKey(key)} • ${prettifyKey(sk)}" to sv)
-                        }
-                    }
-                }
-                is JSONArray -> {
-                    for (i in 0 until minOf(value.length(), 25)) {
-                        val rowObj = value.optJSONObject(i) ?: continue
-                        val rowMap = linkedMapOf<String, String>()
-                        val rKeys = rowObj.keys()
-                        while (rKeys.hasNext()) {
-                            val rk = rKeys.next()
-                            val rv = rowObj.opt(rk)
-                            if (rv is Number) {
-                                rowMap[prettifyKey(rk)] = formatServerNumericMetric(rk, rv.toDouble())
-                            } else if (rv is String && rv.isNotBlank()) {
-                                rowMap[prettifyKey(rk)] = rv
-                            }
-                        }
-                        if (rowMap.isNotEmpty()) breakdownRows.add(rowMap)
-                    }
+        extractReportNodes(payload, prefix = "", metrics = metrics, breakdownRows = breakdownRows)
+        // If root also has top-level summary/totals objects outside `data` or `report`, check common keys
+        if (payload !== root) {
+            for (extraKey in listOf("totals", "kpis", "metrics")) {
+                root.optJSONObject(extraKey)?.let {
+                    extractReportNodes(it, prefix = "", metrics = metrics, breakdownRows = breakdownRows)
                 }
             }
         }
@@ -475,19 +592,76 @@ object StayOsJsonParser {
         return ReportSection(
             title = title,
             businessDate = businessDate,
-            metrics = metrics,
-            breakdownRows = breakdownRows,
-            rawJson = rawJson
+            fromDate = fromDate,
+            toDate = toDate,
+            metrics = metrics.distinctBy { it.first },
+            breakdownRows = breakdownRows
         )
+    }
+
+    private fun extractReportNodes(
+        obj: JSONObject,
+        prefix: String,
+        metrics: MutableList<Pair<String, String>>,
+        breakdownRows: MutableList<Map<String, String>>,
+        depth: Int = 0
+    ) {
+        if (depth > 2) return
+        val skipKeys = setOf("businessDate", "auditDate", "raw", "fromDate", "toDate", "startDate", "endDate", "from", "to", "ok", "success")
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            if (key in skipKeys) continue
+            val label = if (prefix.isBlank()) prettifyKey(key) else "$prefix • ${prettifyKey(key)}"
+            when (val value = obj.opt(key)) {
+                is Number -> {
+                    metrics.add(label to formatServerNumericMetric(key, value.toDouble()))
+                }
+                is Boolean -> {
+                    metrics.add(label to if (value) "Yes" else "No")
+                }
+                is String -> {
+                    if (value.isNotBlank() && value.length <= 64) {
+                        metrics.add(label to value)
+                    }
+                }
+                is JSONObject -> {
+                    extractReportNodes(value, prefix = if (prefix.isBlank()) prettifyKey(key) else label, metrics = metrics, breakdownRows = breakdownRows, depth = depth + 1)
+                }
+                is JSONArray -> {
+                    breakdownRows.addAll(parseBreakdownArray(value))
+                }
+            }
+        }
+    }
+
+    private fun parseBreakdownArray(arr: JSONArray): List<Map<String, String>> {
+        val out = mutableListOf<Map<String, String>>()
+        for (i in 0 until minOf(arr.length(), 40)) {
+            val rowObj = arr.optJSONObject(i) ?: continue
+            val rowMap = linkedMapOf<String, String>()
+            val rKeys = rowObj.keys()
+            while (rKeys.hasNext()) {
+                val rk = rKeys.next()
+                val rv = rowObj.opt(rk)
+                if (rv is Number) {
+                    rowMap[prettifyKey(rk)] = formatServerNumericMetric(rk, rv.toDouble())
+                } else if (rv is String && rv.isNotBlank() && rv.length <= 64) {
+                    rowMap[prettifyKey(rk)] = rv
+                }
+            }
+            if (rowMap.isNotEmpty()) out.add(rowMap)
+        }
+        return out
     }
 
     private fun formatServerNumericMetric(key: String, value: Double): String {
         val lower = key.lowercase()
         return when {
-            lower.contains("rate") && lower.contains("occ") || lower.contains("percent") || lower.contains("pct") ->
+            (lower.contains("rate") && lower.contains("occ")) || lower.contains("percent") || lower.contains("pct") ->
                 TanzaniaFormatters.formatPercent(value)
             lower.contains("rev") || lower.contains("sales") || lower.contains("amount") ||
-                lower.contains("total") && !lower.contains("rooms") && !lower.contains("count") && !lower.contains("orders") && !lower.contains("nights") ||
+                (lower.contains("total") && !lower.contains("rooms") && !lower.contains("count") && !lower.contains("orders") && !lower.contains("nights") && !lower.contains("guests")) ||
                 lower.contains("adr") || lower.contains("revpar") || lower.contains("tax") ||
                 lower.contains("cash") || lower.contains("card") || lower.contains("mobile") || lower.contains("net") || lower.contains("gross") ->
                 TanzaniaFormatters.formatTzs(value)

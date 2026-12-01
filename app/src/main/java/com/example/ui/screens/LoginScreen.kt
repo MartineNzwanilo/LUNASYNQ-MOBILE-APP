@@ -14,17 +14,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Backspace
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -40,6 +37,7 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -54,7 +52,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
@@ -67,10 +64,11 @@ fun LoginScreen(
     mainState: StayOsMainUiState,
     savedUsername: String,
     hasPreservedDraft: Boolean,
-    onServerUrlChanged: (String) -> Unit,
+    onPasswordLogin: (String, String) -> Unit,
+    onPinLogin: (String) -> Unit,
+    onSaveServerUrl: (String) -> Unit,
+    onResetServerUrl: () -> Unit,
     onTestConnection: (String) -> Unit,
-    onPasswordLogin: (String, String, String) -> Unit,
-    onPinLogin: (String, String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var authTab by remember { mutableIntStateOf(0) }
@@ -78,123 +76,80 @@ fun LoginScreen(
     var password by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
     var pin by remember { mutableStateOf("") }
-
-    val urlLower = mainState.serverBaseUrl.trim().lowercase()
-    val isLocalhost = urlLower.contains("localhost") || urlLower.contains("127.0.0.1")
-    val isHttp = urlLower.startsWith("http://")
+    var showAdminSetup by remember { mutableStateOf(false) }
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(20.dp),
+            .padding(16.dp),
         contentAlignment = Alignment.Center
     ) {
         Card(
             modifier = Modifier
-                .widthIn(max = 520.dp)
+                .widthIn(max = 480.dp)
                 .fillMaxWidth(),
-            shape = RoundedCornerShape(24.dp),
+            shape = RoundedCornerShape(16.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
         ) {
             Column(
-                modifier = Modifier.padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Image(
                     painter = painterResource(id = R.drawable.img_stayos_lobby),
                     contentDescription = "LunaSynq Hospitality Operations",
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(148.dp)
-                        .clip(RoundedCornerShape(16.dp)),
+                        .height(124.dp)
+                        .clip(RoundedCornerShape(12.dp)),
                     contentScale = ContentScale.Crop
                 )
 
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = stringResource(R.string.login_title),
-                        style = MaterialTheme.typography.headlineMedium
-                    )
-                    Text(
-                        text = stringResource(R.string.login_subtitle),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.login_title),
+                            style = MaterialTheme.typography.headlineSmall
+                        )
+                        Text(
+                            text = stringResource(R.string.login_subtitle),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    TextButton(
+                        onClick = { showAdminSetup = true },
+                        modifier = Modifier.testTag("admin_setup_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.AdminPanelSettings,
+                            contentDescription = stringResource(R.string.admin_setup),
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.size(4.dp))
+                        Text(stringResource(R.string.admin_setup), style = MaterialTheme.typography.labelMedium)
+                    }
                 }
 
                 if (hasPreservedDraft) {
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(10.dp),
                         color = MaterialTheme.colorScheme.tertiaryContainer
                     ) {
                         Text(
-                            text = "An unsent POS draft order is preserved locally and will remain available after sign-in.",
+                            text = stringResource(R.string.draft_preserved_hint),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onTertiaryContainer,
                             modifier = Modifier.padding(10.dp)
                         )
-                    }
-                }
-
-                // Step 1: Server Base URL & Connection Test
-                OutlinedTextField(
-                    value = mainState.serverBaseUrl,
-                    onValueChange = onServerUrlChanged,
-                    label = { Text(stringResource(R.string.server_url_label)) },
-                    placeholder = { Text(stringResource(R.string.server_url_hint)) },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("server_url_input")
-                )
-
-                if (isLocalhost) {
-                    WarningChip(text = stringResource(R.string.warning_localhost))
-                } else if (isHttp) {
-                    WarningChip(text = stringResource(R.string.warning_http))
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedButton(
-                        onClick = { onTestConnection(mainState.serverBaseUrl) },
-                        enabled = !mainState.isTestingConnection && mainState.serverBaseUrl.isNotBlank(),
-                        modifier = Modifier
-                            .height(48.dp)
-                            .testTag("test_connection_button")
-                    ) {
-                        if (mainState.isTestingConnection) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                        } else {
-                            Icon(Icons.Default.CloudDone, contentDescription = null, modifier = Modifier.size(18.dp))
-                        }
-                        Spacer(Modifier.size(6.dp))
-                        Text(stringResource(R.string.test_connection))
-                    }
-
-                    mainState.connectionTestMessage?.let { msg ->
-                        Row(
-                            modifier = Modifier.weight(1f),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (mainState.connectionTestSuccess == true) Icons.Default.CheckCircle else Icons.Default.ErrorOutline,
-                                contentDescription = null,
-                                tint = if (mainState.connectionTestSuccess == true) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = msg,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = if (mainState.connectionTestSuccess == true) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
-                            )
-                        }
                     }
                 }
 
@@ -247,15 +202,19 @@ fun LoginScreen(
                             .testTag("password_input")
                     )
                     Button(
-                        onClick = { onPasswordLogin(mainState.serverBaseUrl, username, password) },
-                        enabled = !mainState.isLoggingIn,
+                        onClick = { onPasswordLogin(username, password) },
+                        enabled = !mainState.isLoggingIn && username.isNotBlank() && password.isNotBlank(),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
                             .testTag("login_submit_button")
                     ) {
                         if (mainState.isLoggingIn) {
-                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
                             Spacer(Modifier.size(8.dp))
                         } else {
                             Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -264,14 +223,13 @@ fun LoginScreen(
                         Text(stringResource(R.string.sign_in))
                     }
                 } else {
-                    // 6-Digit PIN Display & Keypad
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.background,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
-                            modifier = Modifier.padding(vertical = 14.dp),
+                            modifier = Modifier.padding(vertical = 12.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
@@ -295,8 +253,8 @@ fun LoginScreen(
                             if (pin.length < 6) {
                                 val next = pin + d
                                 pin = next
-                                if (next.length == 6 && mainState.serverBaseUrl.isNotBlank()) {
-                                    onPinLogin(mainState.serverBaseUrl, next)
+                                if (next.length == 6) {
+                                    onPinLogin(next)
                                 }
                             }
                         },
@@ -305,7 +263,7 @@ fun LoginScreen(
                     )
 
                     Button(
-                        onClick = { onPinLogin(mainState.serverBaseUrl, pin) },
+                        onClick = { onPinLogin(pin) },
                         enabled = !mainState.isLoggingIn && pin.length == 6,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -313,7 +271,11 @@ fun LoginScreen(
                             .testTag("pin_login_submit_button")
                     ) {
                         if (mainState.isLoggingIn) {
-                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
                             Spacer(Modifier.size(8.dp))
                         }
                         Text("Sign In with 6-Digit PIN")
@@ -322,11 +284,11 @@ fun LoginScreen(
 
                 mainState.loginError?.let { err ->
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(10.dp),
                         color = MaterialTheme.colorScheme.errorContainer
                     ) {
                         Row(
-                            modifier = Modifier.padding(12.dp),
+                            modifier = Modifier.padding(10.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -342,27 +304,18 @@ fun LoginScreen(
             }
         }
     }
-}
 
-@Composable
-private fun WarningChip(text: String) {
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
-    ) {
-        Row(
-            modifier = Modifier.padding(10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector = Icons.Default.WarningAmber,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(18.dp)
-            )
-            Text(text = text, style = MaterialTheme.typography.bodyMedium)
-        }
+    if (showAdminSetup) {
+        AdminSetupDialog(
+            currentServerUrl = mainState.serverBaseUrl,
+            isTestingConnection = mainState.isTestingConnection,
+            connectionTestMessage = mainState.connectionTestMessage,
+            connectionTestSuccess = mainState.connectionTestSuccess,
+            onTestConnection = onTestConnection,
+            onSaveServerUrl = onSaveServerUrl,
+            onResetDefault = onResetServerUrl,
+            onDismiss = { showAdminSetup = false }
+        )
     }
 }
 

@@ -3,7 +3,7 @@ package com.example.model
 enum class StayOsModule(val label: String) {
     WAITER_POS("Waiter POS"),
     HOUSEKEEPING("Housekeeping"),
-    BOSS_REPORTING("Boss Reports")
+    BOSS_REPORTING("Reports")
 }
 
 data class ServerSession(
@@ -14,13 +14,19 @@ data class ServerSession(
     val serverRole: String = "",
     val rawPermissions: List<String> = emptyList(),
     val allowedModules: Set<StayOsModule> = emptySet(),
+    val canAccessHkDispatch: Boolean = false,
+    val canManageHkRooms: Boolean = false,
+    val canAccessAdminSetup: Boolean = false,
     val propertyId: String? = null,
     val propertyName: String = "",
     val businessDate: String? = null,
     val timeZoneId: String = "Africa/Dar_es_Salaam",
-    val isTrainingMode: Boolean = false,
-    val rawJson: String = ""
-)
+    val isTrainingMode: Boolean = false
+) {
+    /** Actor identifier sent to bill/payment routes */
+    val actorId: String
+        get() = userId?.takeIf { it.isNotBlank() } ?: username.trim()
+}
 
 data class PosOutlet(
     val id: String,
@@ -92,6 +98,14 @@ data class DraftOrder(
     val lines: List<DraftOrderLine> = emptyList()
 )
 
+data class PosOrderLineItem(
+    val id: String,
+    val productName: String,
+    val quantity: Int,
+    val kotStatus: String? = null,
+    val lineTotalTzs: Double? = null
+)
+
 data class PosOrder(
     val id: String,
     val orderNumber: String,
@@ -103,8 +117,8 @@ data class PosOrder(
     val serverTaxTzs: Double? = null,
     val serverTotalTzs: Double? = null,
     val createdAt: String? = null,
-    val linesSummary: List<String> = emptyList(),
-    val rawJson: String = ""
+    val lines: List<PosOrderLineItem> = emptyList(),
+    val linesSummary: List<String> = emptyList()
 )
 
 data class PosKotTicket(
@@ -148,11 +162,6 @@ data class PosTaxItem(
     val inclusive: Boolean? = null
 )
 
-data class HousekeepingMetric(
-    val label: String,
-    val value: String
-)
-
 data class HousekeepingRoom(
     val id: String,
     val roomNumber: String,
@@ -181,15 +190,8 @@ data class HousekeepingTask(
 data class ReportSection(
     val title: String,
     val businessDate: String? = null,
+    val fromDate: String? = null,
+    val toDate: String? = null,
     val metrics: List<Pair<String, String>> = emptyList(),
-    val breakdownRows: List<Map<String, String>> = emptyList(),
-    val rawJson: String = ""
-)
-
-data class ApiCallTrace(
-    val route: String,
-    val method: String,
-    val statusCode: Int,
-    val timestamp: Long = System.currentTimeMillis(),
-    val bodySnippet: String
+    val breakdownRows: List<Map<String, String>> = emptyList()
 )

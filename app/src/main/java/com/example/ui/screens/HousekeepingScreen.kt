@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.LockPerson
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -58,6 +59,8 @@ import com.example.util.TanzaniaFormatters
 @Composable
 fun HousekeepingScreen(
     state: HousekeepingUiState,
+    canAccessDispatch: Boolean,
+    canManageRooms: Boolean,
     timeZoneId: String,
     onRefresh: () -> Unit,
     onNoteChanged: (String) -> Unit,
@@ -65,32 +68,43 @@ fun HousekeepingScreen(
     onUpdateRoom: (String, String, String?, String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var activeTab by remember { mutableIntStateOf(0) }
+    // Always show "My Tasks" first; supervisor Dispatch & Summary only when authorized by server permissions.
+    val visibleTabs = remember(canAccessDispatch, canManageRooms) {
+        buildList {
+            add("My Tasks")
+            if (canAccessDispatch || canManageRooms) add("Dispatch")
+            if (canAccessDispatch) add("Summary")
+        }
+    }
+    var activeTab by remember(visibleTabs) { mutableIntStateOf(0) }
     var selectedRoomForAction by remember { mutableStateOf<HousekeepingRoom?>(null) }
     var selectedTaskForNote by remember { mutableStateOf<HousekeepingTask?>(null) }
 
-    Column(modifier = modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 10.dp)) {
+    Column(modifier = modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.weight(1f)) {
-                val tabs = listOf(
-                    stringResource(R.string.hk_my_queue),
-                    stringResource(R.string.hk_dispatch),
-                    stringResource(R.string.hk_dashboard)
-                )
-                tabs.forEachIndexed { idx, label ->
-                    SegmentedButton(
-                        selected = activeTab == idx,
-                        onClick = { activeTab = idx },
-                        shape = SegmentedButtonDefaults.itemShape(index = idx, count = tabs.size),
-                        modifier = Modifier.testTag("hk_tab_$idx")
-                    ) {
-                        Text(label, maxLines = 1)
+            if (visibleTabs.size > 1) {
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.weight(1f)) {
+                    visibleTabs.forEachIndexed { idx, label ->
+                        SegmentedButton(
+                            selected = activeTab == idx,
+                            onClick = { activeTab = idx },
+                            shape = SegmentedButtonDefaults.itemShape(index = idx, count = visibleTabs.size),
+                            modifier = Modifier.testTag("hk_tab_$idx")
+                        ) {
+                            Text(label, maxLines = 1)
+                        }
                     }
                 }
+            } else {
+                Text(
+                    text = stringResource(R.string.hk_my_tasks),
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.weight(1f)
+                )
             }
 
             IconButton(
@@ -108,12 +122,12 @@ fun HousekeepingScreen(
         state.permissionDeniedMessage?.let { permMsg ->
             Surface(
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(10.dp),
                 color = MaterialTheme.colorScheme.errorContainer
             ) {
                 Row(
-                    modifier = Modifier.padding(12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(Icons.Default.LockPerson, contentDescription = null, tint = MaterialTheme.colorScheme.error)
@@ -127,7 +141,7 @@ fun HousekeepingScreen(
         } ?: state.lastError?.let { err ->
             Surface(
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(10.dp),
                 color = MaterialTheme.colorScheme.errorContainer
             ) {
                 Text(
@@ -139,21 +153,21 @@ fun HousekeepingScreen(
             }
         }
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(8.dp))
 
-        when (activeTab) {
-            0 -> {
+        when (visibleTabs.getOrElse(activeTab) { "My Tasks" }) {
+            "My Tasks" -> {
                 if (state.workerQueue.isEmpty()) {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text(
-                            text = "No assignments in your LunaSynq worker queue.",
+                            text = if (state.isLoading) "Loading assigned tasks..." else "No tasks assigned in your queue.",
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 } else {
                     LazyColumn(
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        contentPadding = PaddingValues(bottom = 20.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(bottom = 16.dp)
                     ) {
                         items(state.workerQueue, key = { it.id }) { task ->
                             WorkerTaskCard(
@@ -167,45 +181,53 @@ fun HousekeepingScreen(
                     }
                 }
             }
-            1 -> {
+            "Dispatch" -> {
                 if (state.dispatchRooms.isEmpty() && state.dispatchTasks.isEmpty()) {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text("No dispatch rooms or tasks returned.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 } else {
                     LazyColumn(
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        contentPadding = PaddingValues(bottom = 20.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(bottom = 16.dp)
                     ) {
-                        items(state.dispatchRooms, key = { "room_${it.id}" }) { room ->
+                        items(state.dispatchRooms, key = { "room_${it.id}_${it.roomNumber}" }) { room ->
                             RoomDispatchCard(
                                 room = room,
+                                canManageRooms = canManageRooms,
                                 onRoomActionClick = { selectedRoomForAction = room }
                             )
                         }
                     }
                 }
             }
-            2 -> {
+            "Summary" -> {
                 val dash = state.dashboard
-                if (dash == null) {
+                if (dash == null || dash.metrics.isEmpty()) {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text("Housekeeping dashboard data not loaded yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Housekeeping summary not loaded yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 } else {
                     LazyColumn(
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        contentPadding = PaddingValues(bottom = 20.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(bottom = 16.dp)
                     ) {
                         items(dash.metrics) { (label, value) ->
-                            Card(shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                            Card(
+                                shape = RoundedCornerShape(12.dp),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                            ) {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                    modifier = Modifier.fillMaxWidth().padding(12.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(label, style = MaterialTheme.typography.bodyLarge)
-                                    Text(value, style = TelemetryMonoStyle.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.primary)
+                                    Text(
+                                        text = value,
+                                        style = TelemetryMonoStyle.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
                                 }
                             }
                         }
@@ -234,6 +256,7 @@ fun HousekeepingScreen(
                         onWorkerTaskAction(task.id, "COMPLETE", state.preservedNote)
                         selectedTaskForNote = null
                     },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary),
                     enabled = !state.isMutating
                 ) {
                     Text("Mark Complete")
@@ -253,7 +276,8 @@ fun HousekeepingScreen(
             isMutating = state.isMutating,
             onDismiss = { selectedRoomForAction = null },
             onSubmit = { action, condition, reason ->
-                onUpdateRoom(room.id, action, condition, reason)
+                // Send roomNo (not roomId) per /api/essential/housekeeping/rooms route contract
+                onUpdateRoom(room.roomNumber, action, condition, reason)
                 selectedRoomForAction = null
             }
         )
@@ -268,42 +292,71 @@ private fun WorkerTaskCard(
     onStart: () -> Unit,
     onComplete: () -> Unit
 ) {
+    val isInProgress = task.status == "IN_PROGRESS" || task.status == "STARTED"
+    val isDone = task.status == "COMPLETED" || task.status == "DONE"
+
     Card(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         modifier = Modifier.fillMaxWidth().testTag("hk_task_${task.id}")
     ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.CleaningServices, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
+                    Icon(
+                        imageVector = Icons.Default.CleaningServices,
+                        contentDescription = null,
+                        tint = if (isDone) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary
+                    )
                     Text("Room ${task.roomNumber}", style = MaterialTheme.typography.titleMedium)
                 }
-                Text(task.status, style = TelemetryMonoStyle, color = MaterialTheme.colorScheme.primary)
+                Text(
+                    text = task.status,
+                    style = TelemetryMonoStyle,
+                    color = when {
+                        isDone -> MaterialTheme.colorScheme.secondary
+                        isInProgress -> MaterialTheme.colorScheme.primary
+                        else -> MaterialTheme.colorScheme.tertiary
+                    }
+                )
             }
             Text(
-                text = "Task: ${task.taskType}${task.priority?.let { " • Priority: $it" } ?: ""}",
+                text = "${task.taskType}${task.priority?.let { " • Priority: $it" } ?: ""}",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             task.notes?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
             task.updatedAt?.let {
-                Text(TanzaniaFormatters.formatServerTimestamp(it, timeZoneId), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    text = TanzaniaFormatters.formatServerTimestamp(it, timeZoneId),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                OutlinedButton(
-                    onClick = onStart,
-                    enabled = !isMutating,
-                    modifier = Modifier.weight(1f).height(48.dp)
-                ) {
-                    Text("Start")
-                }
-                Button(
-                    onClick = onComplete,
-                    enabled = !isMutating,
-                    modifier = Modifier.weight(1f).height(48.dp)
-                ) {
-                    Text("Complete")
+
+            if (!isDone) {
+                // Single obvious next action per task card
+                if (!isInProgress) {
+                    Button(
+                        onClick = onStart,
+                        enabled = !isMutating,
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("hk_start_${task.id}")
+                    ) {
+                        Text("Start Task")
+                    }
+                } else {
+                    Button(
+                        onClick = onComplete,
+                        enabled = !isMutating,
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary),
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("hk_complete_${task.id}")
+                    ) {
+                        Text("Mark Complete")
+                    }
                 }
             }
         }
@@ -313,37 +366,47 @@ private fun WorkerTaskCard(
 @Composable
 private fun RoomDispatchCard(
     room: HousekeepingRoom,
+    canManageRooms: Boolean,
     onRoomActionClick: () -> Unit
 ) {
     Card(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        modifier = Modifier.fillMaxWidth().testTag("hk_room_${room.id}")
+        modifier = Modifier.fillMaxWidth().testTag("hk_room_${room.roomNumber}")
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text("Room ${room.roomNumber} ${room.roomType?.let { "• $it" } ?: ""}", style = MaterialTheme.typography.titleMedium)
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Room ${room.roomNumber}${room.roomType?.let { " • $it" } ?: ""}",
+                    style = MaterialTheme.typography.titleMedium
+                )
                 val statusLabel = if (room.outOfOrder) "OUT OF ORDER" else room.condition
                 Text(
                     text = "$statusLabel${room.occupancyStatus?.let { " • $it" } ?: ""}",
                     style = TelemetryMonoStyle,
-                    color = if (room.outOfOrder) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.secondary
+                    color = when {
+                        room.outOfOrder -> MaterialTheme.colorScheme.error
+                        room.condition == "CLEAN" || room.condition == "INSPECTED" -> MaterialTheme.colorScheme.secondary
+                        else -> MaterialTheme.colorScheme.tertiary
+                    }
                 )
                 room.assignedTo?.let {
                     Text("Assigned: $it", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            OutlinedButton(
-                onClick = onRoomActionClick,
-                modifier = Modifier.height(48.dp)
-            ) {
-                Icon(Icons.Default.Build, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.size(6.dp))
-                Text(stringResource(R.string.hk_room_actions))
+            if (canManageRooms) {
+                OutlinedButton(
+                    onClick = onRoomActionClick,
+                    modifier = Modifier.height(48.dp).testTag("hk_room_action_${room.roomNumber}")
+                ) {
+                    Icon(Icons.Default.Build, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.size(6.dp))
+                    Text(stringResource(R.string.hk_room_controls))
+                }
             }
         }
     }
@@ -358,16 +421,21 @@ private fun RoomActionDialog(
     onDismiss: () -> Unit,
     onSubmit: (String, String?, String) -> Unit
 ) {
-    var selectedAction by remember { mutableStateOf(if (room.outOfOrder) "REOPEN" else "SET_CONDITION") }
+    // Exact server action enums: SET_CONDITION, MARK_OOO, REOPEN_ROOM
+    var selectedAction by remember { mutableStateOf(if (room.outOfOrder) "REOPEN_ROOM" else "SET_CONDITION") }
     var selectedCondition by remember { mutableStateOf("CLEAN") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Room ${room.roomNumber} Actions") },
+        title = { Text("Room ${room.roomNumber} Controls") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("SET_CONDITION" to "Condition", "MARK_OUT_OF_ORDER" to "Out of Order", "REOPEN" to "Reopen").forEach { (act, label) ->
+                    listOf(
+                        "SET_CONDITION" to "Condition",
+                        "MARK_OOO" to "Out of Order",
+                        "REOPEN_ROOM" to "Reopen"
+                    ).forEach { (act, label) ->
                         FilterChip(
                             selected = selectedAction == act,
                             onClick = { selectedAction = act },
@@ -404,7 +472,12 @@ private fun RoomActionDialog(
                         initialNote
                     )
                 },
-                enabled = !isMutating && (selectedAction != "MARK_OUT_OF_ORDER" || initialNote.isNotBlank())
+                colors = if (selectedAction == "MARK_OOO") {
+                    ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                } else {
+                    ButtonDefaults.buttonColors()
+                },
+                enabled = !isMutating && (selectedAction != "MARK_OOO" || initialNote.isNotBlank())
             ) {
                 Text("Update Room")
             }
